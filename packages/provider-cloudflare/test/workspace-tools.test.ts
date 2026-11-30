@@ -4,9 +4,10 @@ import { env } from "cloudflare:workers";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import { ExecResult } from "../src/computer/exec-result";
 import type { RecoveringWorkspace } from "../src/computer/recovering-workspace";
 import { isWorkspaceReset } from "../src/computer/workspace-reset";
-import { workspaceTools, type ExecResult } from "../src/computer/workspace-tools";
+import { workspaceTools } from "../src/computer/workspace-tools";
 import {
   sendFollowUp,
   idleSession,
@@ -18,24 +19,9 @@ import {
 
 const notesCall = writeNotes("alpha\nbeta needle\ngamma\n");
 
-const commandFields = { command: Schema.String, backend: Schema.String };
-
-const ranFields = {
-  ...commandFields,
-  exitCode: Schema.NullOr(Schema.Int),
-  stdout: Schema.String,
-  stderr: Schema.String,
-};
-
-const ExecResultSchema: Schema.Codec<ExecResult> = Schema.Union([
-  Schema.Struct({ ...ranFields, error: Schema.String }),
-  Schema.Struct({ ...commandFields, error: Schema.String }),
-  Schema.Struct(ranFields),
-]);
-
 const isReset = (cause: unknown) => isWorkspaceReset(cause, isWorkspaceError);
 
-const decodeExecResult = Schema.decodeUnknownSync(Schema.fromJsonString(ExecResultSchema));
+const decodeExecResult = Schema.decodeUnknownSync(Schema.fromJsonString(ExecResult));
 
 const execResultOf = (output: string | undefined) =>
   decodeExecResult(output ?? "", { onExcessProperty: "error" });
@@ -172,9 +158,11 @@ describe("the workspace's tools", () => {
     expect(fileToolResults[2]?.output).toContain("notes.txt");
     expect(fileToolResults[3]?.output).toContain("needle");
 
-    const files = await env.WorkspaceObject.getByName(sessionId).files();
+    const workspaceFiles = await env.WorkspaceObject.getByName(sessionId).files();
 
-    expect(files.find(({ path }) => path === notesPath)?.text).toBe("alpha\nbeta needle\ngamma\n");
+    expect(workspaceFiles.find(({ path }) => path === notesPath)?.text).toBe(
+      "alpha\nbeta needle\ngamma\n",
+    );
   });
 
   it("run a command on the shell and return its output and exit code", async () => {
@@ -189,13 +177,16 @@ describe("the workspace's tools", () => {
     const [execToolResult] = await toolResults(sessionId);
 
     expect(execToolResult?.isError).toBe(false);
-    expect(execResultOf(execToolResult?.output)).toEqual({
-      command: "echo hi",
-      backend: "shell",
-      exitCode: 0,
-      stdout: "hi\n",
-      stderr: "",
-    });
+    expect(execResultOf(execToolResult?.output)).toEqual(
+      ExecResult.cases.ran.make({
+        command: "echo hi",
+        backend: "shell",
+        exitCode: 0,
+        stdout: "hi\n",
+        stderr: "",
+      }),
+    );
+    expect(execToolResult?.output).not.toContain("_tag");
   });
 
   it("report a non-zero exit as an error with both streams", async () => {
@@ -316,15 +307,17 @@ describe("the workspace's tools", () => {
 
     expect(execCalls).toBe(1);
     expect(isError).toBe(true);
-    expect(execResult).toEqual({
-      command: "echo partial; sleep 5",
-      backend: "shell",
-      exitCode: null,
-      stdout: "partial\n",
-      stderr: "",
-      error:
-        "The command started on the shell backend, but the connection to the workspace was lost before it finished. It may have run in part or in full: check its effects before running it again.",
-    });
+    expect(execResult).toEqual(
+      ExecResult.cases.interrupted.make({
+        command: "echo partial; sleep 5",
+        backend: "shell",
+        exitCode: null,
+        stdout: "partial\n",
+        stderr: "",
+        error:
+          "The command started on the shell backend, but the connection to the workspace was lost before it finished. It may have run in part or in full: check its effects before running it again.",
+      }),
+    );
   });
 
   it("report a command that fails partway with the output so far and the failure's message", async () => {
@@ -334,14 +327,16 @@ describe("the workspace's tools", () => {
 
     expect(execCalls).toBe(1);
     expect(isError).toBe(true);
-    expect(execResult).toEqual({
-      command: "echo partial; sleep 5",
-      backend: "shell",
-      exitCode: null,
-      stdout: "partial\n",
-      stderr: "",
-      error: "The output stream broke",
-    });
+    expect(execResult).toEqual(
+      ExecResult.cases.interrupted.make({
+        command: "echo partial; sleep 5",
+        backend: "shell",
+        exitCode: null,
+        stdout: "partial\n",
+        stderr: "",
+        error: "The output stream broke",
+      }),
+    );
   });
 
   it("report a command that did not start with the failure's message", async () => {
@@ -351,11 +346,13 @@ describe("the workspace's tools", () => {
 
     expect(execCalls).toBe(1);
     expect(isError).toBe(true);
-    expect(execResult).toEqual({
-      command: "echo partial; sleep 5",
-      backend: "shell",
-      error: "The command did not start on the shell backend: The container would not start",
-    });
+    expect(execResult).toEqual(
+      ExecResult.cases.notStarted.make({
+        command: "echo partial; sleep 5",
+        backend: "shell",
+        error: "The command did not start on the shell backend: The container would not start",
+      }),
+    );
   });
 
   it("report a command that did not start when its start fails with a reset", async () => {
@@ -365,12 +362,14 @@ describe("the workspace's tools", () => {
 
     expect(execCalls).toBe(1);
     expect(isError).toBe(true);
-    expect(execResult).toEqual({
-      command: "echo partial; sleep 5",
-      backend: "shell",
-      error:
-        "The command did not start on the shell backend: Durable Object reset because its code was updated.",
-    });
+    expect(execResult).toEqual(
+      ExecResult.cases.notStarted.make({
+        command: "echo partial; sleep 5",
+        backend: "shell",
+        error:
+          "The command did not start on the shell backend: Durable Object reset because its code was updated.",
+      }),
+    );
   });
 
   it("report a command that did not start when the workspace object resets on its start and on its retry, then run a command again", async () => {
@@ -387,7 +386,11 @@ describe("the workspace's tools", () => {
     const [failedExec] = (await toolResults(sessionId)).slice(-1);
 
     expect(failedExec?.isError).toBe(true);
-    expect(execResultOf(failedExec?.output)).toEqual({
+
+    const failedExecResult = execResultOf(failedExec?.output);
+
+    expect(ExecResult.guards.notStarted(failedExecResult)).toBe(true);
+    expect(failedExecResult).toMatchObject({
       command: "echo hi",
       backend: "shell",
       error: expect.stringMatching(/^The command did not start on the shell backend: ./),

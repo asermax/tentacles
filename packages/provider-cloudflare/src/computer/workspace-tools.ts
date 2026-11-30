@@ -10,6 +10,7 @@ import * as Match from "effect/Match";
 import * as Schema from "effect/Schema";
 
 import { workspaceBackends } from "../workspace-names";
+import { ExecResult } from "./exec-result";
 import type { RecoveringWorkspace } from "./recovering-workspace";
 
 // What each backend can run in this setup, in front of Computer's own text, so the model picks a
@@ -44,31 +45,15 @@ const decodeExecArguments = Schema.decodeUnknownSync(ExecArguments);
 
 const textOutput = (content: string) => [{ type: "text" as const, text: content }];
 
-interface ExecRan {
-  readonly command: string;
-  readonly backend: string;
-  readonly exitCode: number | null;
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
-interface ExecInterrupted extends ExecRan {
-  readonly error: string;
-}
-
-interface ExecNotStarted extends Pick<ExecRan, "command" | "backend"> {
-  readonly error: string;
-}
-
-/**
- * What the exec tool answers, as JSON. An `error` field always means the tool failed, and the other
- * fields say how far the command got.
- */
-export type ExecResult = ExecRan | ExecInterrupted | ExecNotStarted;
+const encodeExecResult = Schema.encodeSync(Schema.fromJsonString(ExecResult));
 
 const execOutput = (execResult: ExecResult) => ({
-  output: textOutput(JSON.stringify(execResult)),
-  isError: "error" in execResult || execResult.exitCode !== 0,
+  output: textOutput(encodeExecResult(execResult)),
+  isError: ExecResult.match(execResult, {
+    ran: ({ exitCode }) => exitCode !== 0,
+    interrupted: () => true,
+    notStarted: () => true,
+  }),
 });
 
 const registration = (
@@ -145,29 +130,33 @@ const execTool = (workspace: RecoveringWorkspace, declaration: PiTool) =>
         );
       }
 
-      return execOutput({ command, backend, exitCode, stdout, stderr });
+      return execOutput(ExecResult.cases.ran.make({ command, backend, exitCode, stdout, stderr }));
     } catch (error) {
       if (!hasStarted) {
-        return execOutput({
-          command,
-          backend,
-          error: `The command did not start on the ${backend} backend: ${messageOf(error)}`,
-        });
+        return execOutput(
+          ExecResult.cases.notStarted.make({
+            command,
+            backend,
+            error: `The command did not start on the ${backend} backend: ${messageOf(error)}`,
+          }),
+        );
       }
 
       // A command that started is never run again after a reset: the reset may have come after the
       // command did part or all of its work.
-      return execOutput({
-        command,
-        backend,
-        exitCode,
-        stdout,
-        stderr,
-        error: workspace.isReset(error)
-          ? `The command started on the ${backend} backend, but the connection to the workspace was lost before it finished. ` +
-            "It may have run in part or in full: check its effects before running it again."
-          : messageOf(error),
-      });
+      return execOutput(
+        ExecResult.cases.interrupted.make({
+          command,
+          backend,
+          exitCode,
+          stdout,
+          stderr,
+          error: workspace.isReset(error)
+            ? `The command started on the ${backend} backend, but the connection to the workspace was lost before it finished. ` +
+              "It may have run in part or in full: check its effects before running it again."
+            : messageOf(error),
+        }),
+      );
     }
   });
 
