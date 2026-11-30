@@ -327,6 +327,23 @@ describe("the workspace's tools", () => {
     });
   });
 
+  it("report a command that fails partway with the output so far and the failure's message", async () => {
+    const { execCalls, execResult, isError } = await runExecTool(async () =>
+      failingHandle(new Error("The output stream broke")),
+    );
+
+    expect(execCalls).toBe(1);
+    expect(isError).toBe(true);
+    expect(execResult).toEqual({
+      command: "echo partial; sleep 5",
+      backend: "shell",
+      exitCode: null,
+      stdout: "partial\n",
+      stderr: "",
+      error: "The output stream broke",
+    });
+  });
+
   it("report a command that did not start with the failure's message", async () => {
     const { execCalls, execResult, isError } = await runExecTool(async () => {
       throw new Error("The container would not start");
@@ -354,6 +371,34 @@ describe("the workspace's tools", () => {
       error:
         "The command did not start on the shell backend: Durable Object reset because its code was updated.",
     });
+  });
+
+  it("report a command that did not start when the workspace object resets on its start and on its retry, then run a command again", async () => {
+    const sessionId = crypto.randomUUID();
+
+    const echoPrompt = scriptedPrompt([
+      { name: "exec", arguments: { command: "echo hi", backend: "shell" } },
+    ]);
+
+    await idleSession(sessionId, null, "Say done.");
+    await env.WorkspaceObject.getByName(sessionId).resetOnNextCalls(2);
+    await sendFollowUp(sessionId, echoPrompt);
+
+    const [failedExec] = (await toolResults(sessionId)).slice(-1);
+
+    expect(failedExec?.isError).toBe(true);
+    expect(execResultOf(failedExec?.output)).toEqual({
+      command: "echo hi",
+      backend: "shell",
+      error: expect.stringMatching(/^The command did not start on the shell backend: ./),
+    });
+
+    await sendFollowUp(sessionId, echoPrompt);
+
+    const [recoveredExec] = (await toolResults(sessionId)).slice(-1);
+
+    expect(recoveredExec?.isError).toBe(false);
+    expect(execResultOf(recoveredExec?.output)).toMatchObject({ exitCode: 0, stdout: "hi\n" });
   });
 
   it("reach the same workspace after the session object restarts", async () => {
