@@ -30,6 +30,11 @@ const decodeExecDetails = Schema.decodeUnknownSync(
 
 const execDetails = (output: string | undefined) => decodeExecDetails(output ?? "");
 
+const resetWorkspaceObject = (sessionId: string) =>
+  env.WorkspaceObject.getByName(sessionId)
+    .restart()
+    .catch(() => undefined);
+
 describe("the workspace's tools", () => {
   it("mark the tools that only read as safe to replay and the others as unsafe", async () => {
     const client = await getWorkspace(env.WorkspaceObject.getByName(crypto.randomUUID()));
@@ -116,6 +121,91 @@ describe("the workspace's tools", () => {
       stdout: "out\n",
       stderr: "err\n",
     });
+  });
+
+  it("read a file after the workspace object resets", async () => {
+    const sessionId = crypto.randomUUID();
+
+    await idleSession(sessionId, null, scriptedPrompt([notesCall]));
+    await resetWorkspaceObject(sessionId);
+    await sendFollowUp(
+      sessionId,
+      scriptedPrompt([{ name: "read", arguments: { path: notesPath } }]),
+    );
+
+    const [readResult] = (await toolResults(sessionId)).slice(-1);
+
+    expect(readResult?.isError).toBe(false);
+    expect(readResult?.output).toContain("beta needle");
+  });
+
+  it("write a file once after the workspace object resets", async () => {
+    const sessionId = crypto.randomUUID();
+
+    await idleSession(sessionId, null, "Say done.");
+    await resetWorkspaceObject(sessionId);
+    await sendFollowUp(sessionId, scriptedPrompt([writeNotes("written after the reset\n")]));
+
+    const [writeResult] = (await toolResults(sessionId)).slice(-1);
+    const workspaceObject = env.WorkspaceObject.getByName(sessionId);
+    const files = await workspaceObject.files();
+
+    expect(writeResult?.isError).toBe(false);
+    expect(files.find(({ path }) => path === notesPath)?.text).toBe("written after the reset\n");
+    expect((await workspaceObject.receivedFileCalls()).writeFile).toBe(1);
+  });
+
+  it("run a command on the shell after the workspace object resets", async () => {
+    const sessionId = crypto.randomUUID();
+
+    await idleSession(sessionId, null, "Say done.");
+    await resetWorkspaceObject(sessionId);
+    await sendFollowUp(
+      sessionId,
+      scriptedPrompt([{ name: "exec", arguments: { command: "echo hi", backend: "shell" } }]),
+    );
+
+    const [execResult] = (await toolResults(sessionId)).slice(-1);
+
+    expect(execResult?.isError).toBe(false);
+    expect(execDetails(execResult?.output)).toMatchObject({ exitCode: 0, stdout: "hi\n" });
+  });
+
+  it("report an error when the workspace object resets on a read and on its retry, then read again", async () => {
+    const sessionId = crypto.randomUUID();
+    const readNotes = scriptedPrompt([{ name: "read", arguments: { path: notesPath } }]);
+
+    await idleSession(sessionId, null, scriptedPrompt([notesCall]));
+    await env.WorkspaceObject.getByName(sessionId).resetOnNextCalls(2);
+    await sendFollowUp(sessionId, readNotes);
+
+    const [failedRead] = (await toolResults(sessionId)).slice(-1);
+
+    expect(failedRead?.isError).toBe(true);
+
+    await sendFollowUp(sessionId, readNotes);
+
+    const [recoveredRead] = (await toolResults(sessionId)).slice(-1);
+
+    expect(recoveredRead?.isError).toBe(false);
+    expect(recoveredRead?.output).toContain("beta needle");
+  });
+
+  it("report a missing path without running the read again", async () => {
+    const sessionId = crypto.randomUUID();
+    const missingPath = "/workspace/repo/missing.txt";
+
+    await idleSession(
+      sessionId,
+      null,
+      scriptedPrompt([{ name: "read", arguments: { path: missingPath } }]),
+    );
+
+    const [readResult] = await toolResults(sessionId);
+
+    expect(readResult?.isError).toBe(true);
+    expect(readResult?.output).toContain(missingPath);
+    expect(await env.WorkspaceObject.getByName(sessionId).receivedFileCalls()).toEqual({ stat: 1 });
   });
 
   it("reach the same workspace after the session object restarts", async () => {

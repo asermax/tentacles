@@ -1,4 +1,5 @@
-import type { WorkspaceClient, WorkspaceRuntimeExecOptions } from "@cloudflare/computer";
+import type * as Computer from "@cloudflare/computer";
+import type { WorkspaceRuntimeExecOptions } from "@cloudflare/computer";
 import type { ExecInput } from "@cloudflare/computer/tools/core";
 import type { CreatePiToolsResult, PiTool } from "@cloudflare/computer/tools/pi-ai";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
@@ -9,6 +10,8 @@ import * as Match from "effect/Match";
 import * as Schema from "effect/Schema";
 
 import { workspaceBackends } from "../workspace-names";
+import type { WorkspaceMembers } from "./recovering-workspace";
+import { isWorkspaceReset } from "./workspace-reset";
 
 // What each backend can run in this setup, in front of Computer's own text, so the model picks a
 // backend from what the workspace really does.
@@ -42,6 +45,12 @@ const decodeExecArguments = Schema.decodeUnknownSync(ExecArguments);
 
 const textOutput = (content: string) => [{ type: "text" as const, text: content }];
 
+// An exec whose command started is never run again: the reset may have come after the command did
+// part or all of its work.
+const connectionLostMessage = (backend: string) =>
+  `The command started on the ${backend} backend, but the connection to the workspace was lost before it finished. ` +
+  "It may have run in part or in full: check its effects before running it again.";
+
 const registration = (
   declaration: PiTool,
   replay: NonNullable<ToolRegistration["replay"]>,
@@ -70,7 +79,11 @@ const fileTool = (
 
 // Computer's own exec returns only when the command ends. This one reads the client's exec events,
 // so each line reaches the live output as the command prints it.
-const execTool = (client: WorkspaceClient, declaration: PiTool) =>
+const execTool = (
+  client: WorkspaceMembers,
+  declaration: PiTool,
+  isWorkspaceError: typeof Computer.isWorkspaceError,
+) =>
   registration(declaration, "unsafe", async (args, api, context) => {
     const { command, backend, cwd, env } = decodeExecArguments(args);
 
@@ -95,22 +108,36 @@ const execTool = (client: WorkspaceClient, declaration: PiTool) =>
       let stderr = "";
       let exitCode: number | null = null;
 
-      for await (const event of execution) {
-        Match.value(event).pipe(
-          Match.discriminatorsExhaustive("name")({
-            stdout: ({ value }) => {
-              stdout += value;
-              api.output(value);
-            },
-            stderr: ({ value }) => {
-              stderr += value;
-              api.output(value);
-            },
-            exit: ({ code }) => {
-              exitCode = code;
-            },
-          }),
-        );
+      try {
+        for await (const event of execution) {
+          Match.value(event).pipe(
+            Match.discriminatorsExhaustive("name")({
+              stdout: ({ value }) => {
+                stdout += value;
+                api.output(value);
+              },
+              stderr: ({ value }) => {
+                stderr += value;
+                api.output(value);
+              },
+              exit: ({ code }) => {
+                exitCode = code;
+              },
+            }),
+          );
+        }
+      } catch (error) {
+        if (!isWorkspaceReset(error, isWorkspaceError)) {
+          throw error;
+        }
+
+        return {
+          output: [
+            ...textOutput(JSON.stringify({ command, backend, exitCode, stdout, stderr })),
+            ...textOutput(connectionLostMessage(backend)),
+          ],
+          isError: true,
+        };
       }
 
       return {
@@ -126,9 +153,10 @@ const execTool = (client: WorkspaceClient, declaration: PiTool) =>
  * The tools the agent works the workspace with, over Computer's client for the session's workspace
  * object: its file tools, and exec on the shell and the container.
  */
-export const workspaceTools = (client: WorkspaceClient) =>
+export const workspaceTools = (client: WorkspaceMembers) =>
   Effect.promise(async () => {
     const { createPiTools, forPiTools } = await import("@cloudflare/computer/tools/pi-ai");
+    const { isWorkspaceError } = await import("@cloudflare/computer");
     const piTools = createPiTools({ workspace: client, exec: { backends: execBackends } });
 
     const readOnlyNames = new Set(
@@ -139,7 +167,7 @@ export const workspaceTools = (client: WorkspaceClient) =>
 
     return piTools.tools.map((declaration) =>
       declaration.name === "exec"
-        ? execTool(client, declaration)
+        ? execTool(client, declaration, isWorkspaceError)
         : fileTool(piTools.execute, declaration, readOnlyNames.has(declaration.name)),
     );
   });

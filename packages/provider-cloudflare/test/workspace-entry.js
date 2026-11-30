@@ -14,7 +14,68 @@ export { default } from "../src/workspace-worker.ts";
 
 export { WorkspaceProxy, WorkspaceServiceProxy };
 
+// The workspace files' calls that the tests count and reset on. Others, such as the object's own
+// setup, run untouched.
+const instrumentedFileMethods = ["readFile", "writeFile", "stat", "readdir"];
+
+// Persisted because a reset clears the object's memory, and the retry must find the count the
+// first attempt left.
+const pendingResetsKey = "test.pendingResets";
+
+// What a call in flight when the platform resets the object fails with.
+const resetReason = "Durable Object reset because its code was updated.";
+
 export class WorkspaceObject extends DeployedWorkspaceObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+
+    this.#instrumentFileCalls();
+  }
+
+  fileCallCounts = {};
+
+  // Aborts the object, as a platform reset does: the next call runs on a new instance.
+  restart() {
+    this.ctx.abort(resetReason);
+  }
+
+  // Makes the object reset on each of its next `count` calls to the workspace files, instead of
+  // running them.
+  async resetOnNextCalls(count) {
+    this.ctx.storage.kv.put(pendingResetsKey, count);
+
+    await this.ctx.storage.sync();
+  }
+
+  // How many calls to the workspace files this instance received, by method.
+  receivedFileCalls() {
+    return this.fileCallCounts;
+  }
+
+  #instrumentFileCalls() {
+    const files = this.workspace.fs;
+
+    for (const method of instrumentedFileMethods) {
+      const run = files[method].bind(files);
+
+      files[method] = async (...args) => {
+        this.fileCallCounts[method] = (this.fileCallCounts[method] ?? 0) + 1;
+
+        const pendingResets = this.ctx.storage.kv.get(pendingResetsKey) ?? 0;
+
+        if (pendingResets > 0) {
+          this.ctx.storage.kv.put(pendingResetsKey, pendingResets - 1);
+
+          await this.ctx.storage.sync();
+
+          this.ctx.abort(resetReason);
+        }
+
+        return run(...args);
+      };
+    }
+  }
+
   // Makes the next destroy fail without touching anything, as a destroy that throws does.
   failNextDestroy() {
     this.shouldFailDestroy = true;
