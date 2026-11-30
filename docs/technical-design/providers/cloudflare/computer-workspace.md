@@ -1,6 +1,6 @@
 ---
 title: "Cloudflare workspace"
-summary: "How the Cloudflare provider fills the Workspace contract with Cloudflare Computer: the isolate shell and container backends, /workspace held in the session's workspace Durable Object in the Workspace Worker, the git client and the egress gateway, the image, and the container's lifecycle."
+summary: "How the Cloudflare provider fills the Workspace contract with Cloudflare Computer: the isolate shell and container backends, /workspace held in the session's workspace Durable Object in the Workspace Worker, the git client and the egress gateway, the image, the container's lifecycle, and what the session does when its workspace object resets."
 created: "2026-11-23"
 ---
 
@@ -8,7 +8,7 @@ created: "2026-11-23"
 
 ## 🔭 Overview
 
-On Cloudflare, a session's workspace is a Cloudflare Computer workspace that lives in the session's own workspace Durable Object, in the Workspace Worker. The session object reaches that object by the session id. Its files sit in that object's SQLite and are mounted into the container at `/workspace`, at the same paths on both sides. The agent gets Computer's tools: file tools that work on the object's files directly, and `exec`, which runs a command on the isolate shell or the container. The session object builds the tools over Computer's client for that object. One git client per workspace, with a fetch that adds the GitHub token, serves clone, fetch and push from the object, the shell and codemode; git run inside the container reaches GitHub through the egress gateway, which adds the token there. Computer and the platform run the container's lifecycle: it starts on the first command sent to it and stops when idle.
+On Cloudflare, a session's workspace is a Cloudflare Computer workspace that lives in the session's own workspace Durable Object, in the Workspace Worker. The session object reaches that object by the session id. Its files sit in that object's SQLite and are mounted into the container at `/workspace`, at the same paths on both sides. The agent gets Computer's tools: file tools that work on the object's files directly, and `exec`, which runs a command on the isolate shell or the container. The session object builds the tools over Computer's client for that object, which it rebuilds when the object resets. One git client per workspace, with a fetch that adds the GitHub token, serves clone, fetch and push from the object, the shell and codemode; git run inside the container reaches GitHub through the egress gateway, which adds the token there. Computer and the platform run the container's lifecycle: it starts on the first command sent to it and stops when idle.
 
 ## 🖥️ The backends and what each can run
 
@@ -23,14 +23,84 @@ The workspace registers two backends, and `exec`'s `backend` parameter names one
 
 The file tools, `read`, `ls`, `find`, `grep`, `write`, `edit` and `delete`, take no backend and work on the Durable Object's files. The provider sets `read`, `ls`, `find` and `grep` to replay safe and `write`, `edit`, `delete` and `exec` to unsafe.
 
-The session object builds the tools whenever it starts: it awaits Computer's workspace client for the session's workspace Durable Object once and keeps it. The file tools are Computer's own pi tools over that client, each wrapped as a pi-durable registration: its `execute` passes the call's id and abort signal to Computer's tool and returns the tool's content as the output, with its error flag; the wrapper drops the details Computer adds. `exec` keeps Computer's declaration but uses the provider's own `execute`, which reads the client's exec events, so the output arrives as the command prints it. Computer's own `exec` returns only when the command ends. Stopping a call kills its command.
+The session object builds the tools whenever it starts. It awaits Computer's workspace client for the session's workspace Durable Object once, to read the backends. The tools run over a recovering wrapper that forwards each call to the current client. After a reset of the workspace object, the wrapper builds a new client from a fresh stub. A call that only reads runs once more on it, and a second failure goes back to the agent as the tool's error. The wrapper does not run a `write`, `edit` or `delete` again. The agent gets the lost connection as the tool's error, and the next call runs on the new client. The files survive a reset, since they live in the object's storage. The file tools are Computer's own pi tools over the wrapper, each wrapped as a pi-durable registration: its `execute` passes the call's id and abort signal to Computer's tool and returns the tool's content as the output, with its error flag; the wrapper drops the details Computer adds. `exec` keeps Computer's declaration but uses the provider's own `execute`, which reads the client's exec events, so the output arrives as the command prints it. Computer's own `exec` returns only when the command ends. Stopping a call kills its command.
 
 The provider writes each backend's description, which Computer puts in front of its own text, so the agent picks a backend from what the real setup can do. Where Computer's built-in text does not match the setup, such as the shell's "no direct network", the provider's description corrects it. The provider leaves long commands on the shell, and their output comes back when they end.
 
-`exec` hands the harness each stdout and stderr event in the order it arrives, then the result, whose output is a JSON text with the command, the backend, the exit code and the full stdout and stderr. Computer reports a non-zero exit as a success, so the provider sets the error flag itself when the exit code is not 0.
+`exec` hands the harness each stdout and stderr event in the order it arrives, then the result, whose output is one JSON object. A result with an `error` field means the tool failed, and the provider sets the error flag. The other fields record how far the command got:
+
+| The command | Fields | `error` |
+|---|---|---|
+| ran to the end | `command`, `backend`, `exitCode`, `stdout`, `stderr` | none |
+| started, connection lost | the same fields, with the `stdout` and `stderr` printed so far and `exitCode` null, or the exit code when the exit event arrived before the connection was lost | "The command started on the `<backend>` backend, but the connection to the workspace was lost before it finished. It may have run in part or in full: check its effects before running it again." |
+| started, no exit code | the same fields, with the `stdout` and `stderr` printed so far and `exitCode` null | "The command on the `<backend>` backend ended without an exit code: `<status>`." |
+| never started | `command`, `backend` | "The command did not start on the `<backend>` backend: `<message>`" |
+
+Computer reports a non-zero exit as a success, so the provider sets the error flag itself when the exit code is not 0. A command that started and then failed with another error answers with the fields of the "started, connection lost" row and the failure's message as its `error`. Nothing retries a command that has started. A command has started once the workspace hands back its handle, whether or not it has printed anything.
+
+When the event stream ends with no exit event and no error, the tool asks the handle for its result. A completed status gives the fields of a command that ran to the end, with that exit code. A failed or cancelled status gives the "started, no exit code" row, with the status in the message. A result call that fails with a reset gives the "started, connection lost" row.
 
 > [!NOTE] Why the shell's output arrives only at the end
 > Computer's shell backend awaits just-bash's `exec` to completion and builds its event stream from the finished result, and just-bash has no output callback. A container command streams; a shell command cannot.
+
+## 🔁 When the workspace object resets
+
+The platform can reset a workspace object under a live session, for example when the Workspace Worker's code is updated. The reset breaks every client built before it and keeps the object's storage. The recovering wrapper tests the error of each failed call. When the error is a reset, the wrapper builds a new client whichever tool made the call, so the next call works. Calls that fail together on the same client share the one new client.
+
+```mermaid
+flowchart LR
+    tc@{ shape: rect, label: "Tool call" }
+    run@{ shape: rect, label: "Run on the current client" }
+    reset@{ shape: diam, label: "Error is a reset?" }
+    rebuild@{ shape: rect, label: "Build a new client from a fresh stub" }
+    changes@{ shape: diam, label: "Call may have changed the workspace?" }
+    retry@{ shape: rect, label: "Run the call once more on the new client" }
+    ok@{ shape: rect, label: "Result goes to the agent" }
+    fail@{ shape: rect, label: "Error goes to the agent" }
+    lost@{ shape: rect, label: "Lost-connection error goes to the agent" }
+
+    tc --> run
+    run -->|succeeds| ok
+    run -->|fails| reset
+    reset -->|no| fail
+    reset -->|yes| rebuild
+    rebuild --> changes
+    changes -->|no| retry
+    changes -->|yes| lost
+    retry -->|succeeds| ok
+    retry -->|fails| fail
+
+    classDef blue fill:#dbeafe,stroke:#2563eb,color:#1f2937
+    classDef green fill:#dcfce7,stroke:#16a34a,color:#1f2937
+    classDef red fill:#fee2e2,stroke:#dc2626,color:#1f2937
+
+    class reset,changes blue
+    class tc,run,rebuild,retry,ok green
+    class fail,lost red
+```
+
+An error that Computer marks as a workspace error (`isWorkspaceError`) is never a reset. Any other error is a reset when the message of the error, or of a cause in its chain, matches one of these. The test reads at most 8 errors of the chain:
+
+- the platform's reset messages, "reset because its code was updated" and "this script has been upgraded"
+- "Network connection lost"
+- "The execution context which hosts this callback is no longer running", the message a locally run object gives a reset call
+- "Peer closed WebSocket: 1006"
+- one of Computer's connection patterns: an RPC session shut down or cancelled, a disposed RPC stub, a WebSocket not open or closed, a socket hang up, a refused or reset connection, an unreachable network, an exited container
+
+A `retryable` flag alone never counts.
+
+A call that only reads runs once more: `read`, `ls`, `find` and `grep`, which are the tools marked replay safe, and the read part of `edit`. The wrapper does not run a call again when it may have changed the workspace: `write`, the write part of `edit`, `delete` and an `exec` whose command started. The file tools answer with the error `The <tool> of <path> may or may not have been applied: the connection to the workspace was lost while it ran. Check <path> before running it again.`
+
+An `exec` call counts as one that only reads until the workspace hands back the command's handle. After a reset before that point, the wrapper runs the call once more, and a second failure gives the "never started" row. When the event stream or the result call fails with a reset after that point, the `exec` tool returns the fields of the "started, connection lost" row.
+
+> [!NOTE] Why a call that may have changed the workspace is not retried
+> The reset may come after the call did part or all of its work, and a second run repeats that work or conflicts with the changes the first run made. The tool reports the lost connection to the agent, which checks the effects before it runs the call again.
+
+> [!NOTE] Why the wrapper builds a new client after a reset
+> Computer's client keeps the RPC capability it loaded from the workspace object, and a reset breaks that capability permanently. The client clears its cache only when loading fails, so without a rebuild every later call fails until the session object itself restarts.
+
+> [!TIP] Rejected: a new client for every call
+> A new client per call adds calls to the workspace object on every tool call, whether a reset happened or not. A failed call would still need the reset test to tell a reset from another failure.
 
 ## 📂 `/workspace` in the Durable Object
 
@@ -45,7 +115,7 @@ At spawn, the session object calls the workspace Durable Object's `setUpWorkspac
 
 When the session is deleted, the workspace Durable Object stops its container, deletes its alarm, clears its storage and waits until the cleared storage is written.
 
-The session object keeps one stub for the workspace object and uses it for the client, the setup and the preview requests. The setup and the deletion run one at a time through a promise chain inside the object, so a deletion that arrives during a setup waits for it.
+The session object takes a fresh `getByName` stub for the workspace object for every client it builds, every setup, every preview request and every deletion. The setup and the deletion run one at a time through a promise chain inside the object, so a deletion that arrives during a setup waits for it.
 
 > [!NOTE] Why the setup answers its failure instead of throwing it
 > A call that throws reaches the session object as an untyped error, so the type of the failure would have to travel in the error's text. The setup answers with the failure as data instead, validated with the schema of the two setup errors on both sides.
@@ -118,7 +188,15 @@ Computer and the platform run the container; the provider has no start, stop or 
 
 ## 🧩 The Computer adapters
 
-The code that adapts Computer 0.11.4 to this setup sits in one folder of the provider package, `packages/provider-cloudflare/src/computer/`, so an upgrade of the Computer package is reviewed in one place. The folder's README lists each adapter with the Computer API it intercepts and why. There are three: the container backend wrapper that adds the git identity and `NODE_EXTRA_CA_CERTS` to every container command, the wrapper around the container host that adds the stored size to every start and restart, and the tools, which wrap Computer's file tools and replace its `exec`. Each is described in the section of this note that covers what it changes. The Workspace Worker, the workspace object, the gateway and the session object use the adapters and stay outside the folder.
+The code that adapts Computer 0.11.4 to this setup sits in one folder of the provider package, `packages/provider-cloudflare/src/computer/`, so an upgrade of the Computer package is reviewed in one place. The folder's README lists each adapter with the Computer API it intercepts or copies and why. There are five:
+
+- the container backend wrapper, which adds the git identity and `NODE_EXTRA_CA_CERTS` to every container command
+- the wrapper around the container host, which adds the stored size to every start and restart
+- the tools, which wrap Computer's file tools and replace its `exec`
+- the recovering wrapper, which wraps Computer's workspace client so that, after a reset, a call that only reads runs once more on a new client
+- the reset test, which tells a reset of the workspace object from any other failure and repeats Computer's private list of connection failures
+
+Each is described in the section of this note that covers what it changes. The Workspace Worker, the workspace object, the gateway and the session object use the adapters and stay outside the folder.
 
 ---
 
