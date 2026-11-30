@@ -4,16 +4,19 @@ import type { SessionId } from "@tentacles/worker-api/ids";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { recoveringWorkspace } from "./computer/recovering-workspace";
 import { workspaceTools } from "./computer/workspace-tools";
 import { decodeSetupResult } from "./workspace-failure";
 import { previewPortHeader } from "./workspace-names";
 import type { WorkspaceObject } from "./workspace-worker";
 
 /**
- * One session's Workspace, which is its workspace object, reached by the session id through one
- * stub. Computer's client for that object is awaited once, before the tools are built. The setup
- * answers its failure as data, which this decodes into the typed error. Forwarding a preview request
- * hands it to the object, which makes the port's request over plain HTTP from the path it receives.
+ * One session's Workspace, which is its workspace object, reached by the session id. The tools run
+ * over a Computer client that is rebuilt from a fresh stub when the object resets, and the client is
+ * awaited once, before the tools are built. Setting up and forwarding take a fresh stub each time.
+ * The setup answers its failure as data, which this decodes into the typed error. Forwarding a
+ * preview request hands it to the object, which makes the port's request over plain HTTP from the
+ * path it receives.
  */
 export const workspaceLayer = (
   workspaces: DurableObjectNamespace<WorkspaceObject>,
@@ -22,13 +25,12 @@ export const workspaceLayer = (
   Layer.effect(
     Workspace,
     Effect.gen(function* () {
-      const workspaceStub = workspaces.getByName(sessionId);
-
-      const workspaceClient = yield* Effect.promise(async () => {
-        const { getWorkspace } = await import("@cloudflare/computer");
-
-        return getWorkspace(workspaceStub);
-      });
+      const workspaceClient = yield* Effect.promise(async () =>
+        recoveringWorkspace(
+          () => workspaces.getByName(sessionId),
+          await import("@cloudflare/computer"),
+        ),
+      );
 
       const tools = yield* workspaceTools(workspaceClient);
 
@@ -37,7 +39,7 @@ export const workspaceLayer = (
 
         create: (init) =>
           Effect.tryPromise({
-            try: async () => await workspaceStub.setUpWorkspace(init),
+            try: async () => await workspaces.getByName(sessionId).setUpWorkspace(init),
             catch: (cause) =>
               new WorkspaceUnavailable({
                 message: `Setting up the workspace failed: ${String(cause)}`,
@@ -53,7 +55,7 @@ export const workspaceLayer = (
 
             forwardedRequest.headers.set(previewPortHeader, String(port));
 
-            return workspaceStub.fetch(forwardedRequest);
+            return workspaces.getByName(sessionId).fetch(forwardedRequest);
           }).pipe(
             Effect.orElseSucceed(
               () => new Response(`Nothing answers on port ${port}`, { status: 502 }),

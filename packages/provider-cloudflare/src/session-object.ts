@@ -32,7 +32,7 @@ import { sendableCode } from "./close-code";
 import { modelProvidersLayer } from "./model-providers";
 import { CloudflarePreviewRouter } from "./preview-router";
 import { RegistryObject, registryStoreLayer } from "./registry-object";
-import { sessionBindings } from "./session-bindings";
+import { sessionBindingsOf } from "./session-bindings";
 import { sessionDeletedReason } from "./session-deleted";
 import { destroyWorkspace, workspaceLayer } from "./workspace";
 import { previewPortHeader, workspaceObjectClass } from "./workspace-names";
@@ -73,150 +73,154 @@ const notFound = () =>
   HttpServerResponse.text("Session not found", { status: 404, headers: { [notFoundHeader]: "1" } });
 
 const objectDependencies = Effect.gen(function* () {
+  // The Claude object is yielded so the Worker binds it, which the environment carries by name.
   return {
     state: yield* Cloudflare.DurableObjectState,
     registries: yield* RegistryObject,
-    // Yielded so the Worker binds the Claude object, which `bindings` carries by name.
     claude: yield* ClaudeObject,
     ai: yield* Cloudflare.Workers.AI(),
     browser: yield* Cloudflare.Browser("BROWSER"),
     cdpSecret: yield* Config.Redacted("TENTACLES_CDP_SECRET").pipe(Effect.orDie),
-    bindings: yield* sessionBindings,
+    workerEnvironment: yield* Cloudflare.WorkerEnvironment,
   };
 }).pipe(
   Effect.provide(Layer.mergeAll(Cloudflare.Workers.AIBinding, Cloudflare.Workers.BrowserBinding)),
 );
 
 export const SessionObjectLive = SessionObject.make(
-  Effect.map(objectDependencies, ({ state, registries, ai, browser, cdpSecret, bindings }) =>
-    Effect.gen(function* () {
-      const raw = state.raw;
+  Effect.map(
+    objectDependencies,
+    ({ state, registries, ai, browser, cdpSecret, workerEnvironment }) =>
+      Effect.gen(function* () {
+        const raw = state.raw;
 
-      const sessionId = yield* Schema.decodeUnknownEffect(SessionId)(raw.id.name).pipe(
-        Effect.orDie,
-      );
+        const bindings = yield* sessionBindingsOf(workerEnvironment);
 
-      const storage = yield* Effect.promise(() => openDurableObjectSqliteStorage(raw.storage));
+        const sessionId = yield* Schema.decodeUnknownEffect(SessionId)(raw.id.name).pipe(
+          Effect.orDie,
+        );
 
-      // Raw bindings for the Promise-based clients that pi-ai and pi-codemode bring.
-      const claudeObjects = bindings[claudeObjectClass];
+        const storage = yield* Effect.promise(() => openDurableObjectSqliteStorage(raw.storage));
 
-      const codemodeSandboxes = bindings[codemodeSandboxClass];
+        // Raw bindings for the Promise-based clients that pi-ai and pi-codemode bring.
+        const claudeObjects = bindings[claudeObjectClass];
 
-      const workspaces = bindings[workspaceObjectClass];
+        const codemodeSandboxes = bindings[codemodeSandboxClass];
 
-      const contracts = Layer.mergeAll(
-        Layer.succeed(
-          SessionStorage,
-          SessionStorage.of({ storage: () => Effect.succeed(storage) }),
-        ),
-        Layer.succeed(
-          WakeTimer,
-          WakeTimer.of({
-            set: (at) => Effect.promise(() => raw.storage.setAlarm(at)),
-            clear: () => Effect.promise(() => raw.storage.deleteAlarm()),
-          }),
-        ),
-        Layer.succeed(
-          ParentChannel,
-          ParentChannel.of({
-            send: (sessionState) =>
-              Effect.gen(function* () {
-                const text = yield* encodeState(sessionState);
+        const workspaces = bindings[workspaceObjectClass];
 
-                // A socket that is closing throws on send; the others still get the state.
-                yield* Effect.forEach(raw.getWebSockets(), (socket) =>
-                  Effect.try(() => socket.send(text)).pipe(Effect.ignore),
-                );
-              }),
-          }),
-        ),
-        workspaceLayer(workspaces, sessionId),
-        browserLayer(yield* browser.raw, cdpSecret, raw.storage),
-        CloudflarePreviewRouter,
-        registryStoreLayer(registries),
-        modelProvidersLayer(
-          yield* ai.raw,
-          () => claudeObjects.getByName(claudeObjectName),
-          sessionId,
-        ),
-        codeSandboxLayer(codemodeSandboxes, sessionId),
-      );
-
-      // The harness lives as long as the object's instance, so its scope is never closed.
-      const sessionHandle = yield* Session.make(sessionId).pipe(
-        Effect.provide(contracts),
-        Scope.provide(Scope.makeUnsafe()),
-      );
-
-      // delete has core stop the session, then destroys its workspace object, and last removes what
-      // this object stored: a destroy that fails leaves the session whole for the next try. The
-      // abort at the end drops this instance, and rejects the call with sessionDeletedReason.
-      return {
-        create: (request: CreateSession) => sessionHandle.create(request),
-
-        prompt: (request: Prompt) => sessionHandle.prompt(request),
-        answer: (request: Answer) => sessionHandle.answer(request),
-        close: () => sessionHandle.close(),
-        messages: (count: number) => sessionHandle.messages(count),
-        status: () => sessionHandle.status(),
-        delete: () =>
-          sessionHandle.delete().pipe(
-            Effect.andThen(destroyWorkspace(workspaces, sessionId)),
-            Effect.andThen(
-              Effect.promise(async () => {
-                await raw.storage.deleteAll();
-
-                // abort() discards writes not yet committed, so the deletion is flushed first.
-                await raw.storage.sync();
-
-                raw.abort(sessionDeletedReason);
-              }),
-            ),
+        const contracts = Layer.mergeAll(
+          Layer.succeed(
+            SessionStorage,
+            SessionStorage.of({ storage: () => Effect.succeed(storage) }),
           ),
+          Layer.succeed(
+            WakeTimer,
+            WakeTimer.of({
+              set: (at) => Effect.promise(() => raw.storage.setAlarm(at)),
+              clear: () => Effect.promise(() => raw.storage.deleteAlarm()),
+            }),
+          ),
+          Layer.succeed(
+            ParentChannel,
+            ParentChannel.of({
+              send: (sessionState) =>
+                Effect.gen(function* () {
+                  const text = yield* encodeState(sessionState);
 
-        fetch: Effect.gen(function* () {
-          const request = yield* HttpServerRequest.HttpServerRequest.pipe(
-            Effect.flatMap(HttpServerRequest.toWeb),
-            Effect.orDie,
-          );
+                  // A socket that is closing throws on send; the others still get the state.
+                  yield* Effect.forEach(raw.getWebSockets(), (socket) =>
+                    Effect.try(() => socket.send(text)).pipe(Effect.ignore),
+                  );
+                }),
+            }),
+          ),
+          workspaceLayer(workspaces, sessionId),
+          browserLayer(yield* browser.raw, cdpSecret, raw.storage),
+          CloudflarePreviewRouter,
+          registryStoreLayer(registries),
+          modelProvidersLayer(
+            yield* ai.raw,
+            () => claudeObjects.getByName(claudeObjectName),
+            sessionId,
+          ),
+          codeSandboxLayer(codemodeSandboxes, sessionId),
+        );
 
-          switch (request.headers.get(routeHeader)) {
-            case FetchRoutes.connect: {
-              const sessionState = yield* sessionHandle.status();
-              const [upgradeResponse, socket] = yield* Cloudflare.upgrade();
+        // The harness lives as long as the object's instance, so its scope is never closed.
+        const sessionHandle = yield* Session.make(sessionId).pipe(
+          Effect.provide(contracts),
+          Scope.provide(Scope.makeUnsafe()),
+        );
 
-              yield* socket.send(yield* encodeState(sessionState));
+        // delete has core stop the session, then destroys its workspace object, and last removes what
+        // this object stored: a destroy that fails leaves the session whole for the next try. The
+        // abort at the end drops this instance, and rejects the call with sessionDeletedReason.
+        return {
+          create: (request: CreateSession) => sessionHandle.create(request),
 
-              return upgradeResponse;
+          prompt: (request: Prompt) => sessionHandle.prompt(request),
+          answer: (request: Answer) => sessionHandle.answer(request),
+          close: () => sessionHandle.close(),
+          messages: (count: number) => sessionHandle.messages(count),
+          status: () => sessionHandle.status(),
+          delete: () =>
+            sessionHandle.delete().pipe(
+              Effect.andThen(destroyWorkspace(workspaces, sessionId)),
+              Effect.andThen(
+                Effect.promise(async () => {
+                  await raw.storage.deleteAll();
+
+                  // abort() discards writes not yet committed, so the deletion is flushed first.
+                  await raw.storage.sync();
+
+                  raw.abort(sessionDeletedReason);
+                }),
+              ),
+            ),
+
+          fetch: Effect.gen(function* () {
+            const request = yield* HttpServerRequest.HttpServerRequest.pipe(
+              Effect.flatMap(HttpServerRequest.toWeb),
+              Effect.orDie,
+            );
+
+            switch (request.headers.get(routeHeader)) {
+              case FetchRoutes.connect: {
+                const sessionState = yield* sessionHandle.status();
+                const [upgradeResponse, socket] = yield* Cloudflare.upgrade();
+
+                yield* socket.send(yield* encodeState(sessionState));
+
+                return upgradeResponse;
+              }
+
+              case FetchRoutes.preview: {
+                const headers = new Headers(request.headers);
+                const port = Number(headers.get(previewPortHeader));
+
+                headers.delete(routeHeader);
+                headers.delete(previewPortHeader);
+
+                const previewResponse = yield* sessionHandle.preview(
+                  port,
+                  new Request(request, { headers }),
+                );
+
+                return HttpServerResponse.raw(previewResponse, { status: previewResponse.status });
+              }
+
+              default:
+                return HttpServerResponse.text("Not found", { status: 404 });
             }
+          }).pipe(Effect.catchTag("SessionNotFound", () => Effect.succeed(notFound()))),
 
-            case FetchRoutes.preview: {
-              const headers = new Headers(request.headers);
-              const port = Number(headers.get(previewPortHeader));
+          alarm: () => sessionHandle.wake(),
 
-              headers.delete(routeHeader);
-              headers.delete(previewPortHeader);
-
-              const previewResponse = yield* sessionHandle.preview(
-                port,
-                new Request(request, { headers }),
-              );
-
-              return HttpServerResponse.raw(previewResponse, { status: previewResponse.status });
-            }
-
-            default:
-              return HttpServerResponse.text("Not found", { status: 404 });
-          }
-        }).pipe(Effect.catchTag("SessionNotFound", () => Effect.succeed(notFound()))),
-
-        alarm: () => sessionHandle.wake(),
-
-        webSocketClose: (socket: Cloudflare.WebSocket, code: number, reason: string) =>
-          socket.close(sendableCode(code), reason),
-      };
-    }),
+          webSocketClose: (socket: Cloudflare.WebSocket, code: number, reason: string) =>
+            socket.close(sendableCode(code), reason),
+        };
+      }),
   ),
 );
 

@@ -26,6 +26,7 @@ The sections below are the usual kinds of rule. Keep the ones this project has r
 - One Claude call's failure never ends another call or the relay process ([claude-container](technical-design/providers/cloudflare/claude-container.md)).
 - The Claude container stays up while any call is in flight; only the Claude object's idle stop or the platform stops it ([claude-container](technical-design/providers/cloudflare/claude-container.md)).
 - A Claude call lost on the way always reaches pi-durable as an error it retries ([claude-container](technical-design/providers/cloudflare/claude-container.md), [sessions](technical-design/sessions.md)).
+- A workspace call lost to a reset of the workspace object runs once more on a new client before the agent sees an error, except a call that changes the workspace (an exec whose command started, a write, edit or delete), which reports the lost connection instead ([computer-workspace](technical-design/providers/cloudflare/computer-workspace.md)).
 - A running Claude container always has the interception that adds the subscription token ([claude-container](technical-design/providers/cloudflare/claude-container.md)).
 - A relay that received SIGTERM takes no new call ([claude-container](technical-design/providers/cloudflare/claude-container.md)).
 - Every operation runs on the cheapest place that can do it: the workspace's own storage, then the isolate shell, then the container ([workspace](technical-design/workspace.md), [computer-workspace](technical-design/providers/cloudflare/computer-workspace.md)).

@@ -23,13 +23,18 @@ const requiredBindingNames = [claudeObjectClass, workspaceObjectClass];
 const hasRequiredNamespaces = (env: unknown): env is SessionBindings =>
   Predicate.isObject(env) && requiredBindingNames.every((name) => Predicate.hasProperty(env, name));
 
-/** The Worker environment types every binding as `any`. This checks that the namespaces are bound and types them. */
-export const sessionBindings = Cloudflare.WorkerEnvironment.pipe(
-  Effect.filterOrElse(hasRequiredNamespaces, (env) =>
-    Effect.die(
-      new Error(
-        `The Worker binds ${Object.keys(env).join(", ")}, but needs ${requiredBindingNames.join(", ")}`,
+/**
+ * The Worker environment types every binding as `any`. This checks that the namespaces are bound and
+ * types them. It runs on the environment of a running instance: Alchemy builds the object's
+ * dependencies at plan time with an empty environment, so the check cannot be part of them.
+ */
+export const sessionBindingsOf = (workerEnvironment: Cloudflare.WorkerEnvironment["Service"]) =>
+  Effect.succeed(workerEnvironment).pipe(
+    Effect.filterOrElse(hasRequiredNamespaces, (env) =>
+      Effect.die(
+        new Error(
+          `The Worker binds ${Object.keys(env).join(", ")}, but needs ${requiredBindingNames.join(", ")}`,
+        ),
       ),
     ),
-  ),
-);
+  );

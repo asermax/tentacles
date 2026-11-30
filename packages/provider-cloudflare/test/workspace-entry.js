@@ -14,7 +14,77 @@ export { default } from "../src/workspace-worker.ts";
 
 export { WorkspaceProxy, WorkspaceServiceProxy };
 
+// The workspace files' calls that the tests count and reset on. Others, such as the object's own
+// setup, run untouched.
+const instrumentedFileMethods = ["readFile", "writeFile", "stat", "readdir"];
+
+// Persisted because a reset clears the object's memory, and the retry must find the count the
+// first attempt left.
+const pendingResetsKey = "test.pendingResets";
+
+const resetMethodKey = "test.resetMethod";
+
+// What a call in flight when the platform resets the object fails with.
+const resetReason = "Durable Object reset because its code was updated.";
+
 export class WorkspaceObject extends DeployedWorkspaceObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+
+    this.#instrumentFileCalls();
+  }
+
+  countsByFileMethod = {};
+
+  // Aborts the object, as a platform reset does: the next call runs on a new instance.
+  restart() {
+    this.ctx.abort(resetReason);
+  }
+
+  // Makes the object reset on each of its next `resetCount` calls to the workspace files, instead of
+  // running them. With a method, only the calls to that method count.
+  async resetOnNextCalls(resetCount, method) {
+    this.ctx.storage.kv.put(pendingResetsKey, resetCount);
+
+    if (method == null) {
+      this.ctx.storage.kv.delete(resetMethodKey);
+    } else {
+      this.ctx.storage.kv.put(resetMethodKey, method);
+    }
+
+    await this.ctx.storage.sync();
+  }
+
+  // How many calls to the workspace files this instance received, by method.
+  fileCallCountsByMethod() {
+    return this.countsByFileMethod;
+  }
+
+  #instrumentFileCalls() {
+    const workspaceFs = this.workspace.fs;
+
+    for (const method of instrumentedFileMethods) {
+      const originalMethod = workspaceFs[method].bind(workspaceFs);
+
+      workspaceFs[method] = async (...args) => {
+        this.countsByFileMethod[method] = (this.countsByFileMethod[method] ?? 0) + 1;
+
+        const pendingResets = this.ctx.storage.kv.get(pendingResetsKey) ?? 0;
+        const resetMethod = this.ctx.storage.kv.get(resetMethodKey);
+
+        if (pendingResets > 0 && (resetMethod == null || resetMethod === method)) {
+          this.ctx.storage.kv.put(pendingResetsKey, pendingResets - 1);
+
+          await this.ctx.storage.sync();
+
+          this.ctx.abort(resetReason);
+        }
+
+        return originalMethod(...args);
+      };
+    }
+  }
+
   // Makes the next destroy fail without touching anything, as a destroy that throws does.
   failNextDestroy() {
     this.shouldFailDestroy = true;
