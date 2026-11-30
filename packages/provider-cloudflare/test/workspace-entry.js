@@ -22,6 +22,8 @@ const instrumentedFileMethods = ["readFile", "writeFile", "stat", "readdir"];
 // first attempt left.
 const pendingResetsKey = "test.pendingResets";
 
+const resetMethodKey = "test.resetMethod";
+
 // What a call in flight when the platform resets the object fails with.
 const resetReason = "Durable Object reset because its code was updated.";
 
@@ -40,9 +42,15 @@ export class WorkspaceObject extends DeployedWorkspaceObject {
   }
 
   // Makes the object reset on each of its next `resetCount` calls to the workspace files, instead of
-  // running them.
-  async resetOnNextCalls(resetCount) {
+  // running them. With a method, only the calls to that method count.
+  async resetOnNextCalls(resetCount, method) {
     this.ctx.storage.kv.put(pendingResetsKey, resetCount);
+
+    if (method == null) {
+      this.ctx.storage.kv.delete(resetMethodKey);
+    } else {
+      this.ctx.storage.kv.put(resetMethodKey, method);
+    }
 
     await this.ctx.storage.sync();
   }
@@ -62,8 +70,9 @@ export class WorkspaceObject extends DeployedWorkspaceObject {
         this.countsByFileMethod[method] = (this.countsByFileMethod[method] ?? 0) + 1;
 
         const pendingResets = this.ctx.storage.kv.get(pendingResetsKey) ?? 0;
+        const resetMethod = this.ctx.storage.kv.get(resetMethodKey);
 
-        if (pendingResets > 0) {
+        if (pendingResets > 0 && (resetMethod == null || resetMethod === method)) {
           this.ctx.storage.kv.put(pendingResetsKey, pendingResets - 1);
 
           await this.ctx.storage.sync();

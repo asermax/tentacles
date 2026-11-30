@@ -11,7 +11,7 @@ import * as Schema from "effect/Schema";
 
 import { workspaceBackends } from "../workspace-names";
 import { ExecResult } from "./exec-result";
-import type { RecoveringWorkspace } from "./recovering-workspace";
+import { changeInterruptedMessage, type RecoveringWorkspace } from "./recovering-workspace";
 
 // What each backend can run in this setup, in front of Computer's own text, so the model picks a
 // backend from what the workspace really does.
@@ -56,6 +56,8 @@ const execOutput = (execResult: ExecResult) => ({
   }),
 });
 
+const failedOutput = (message: string) => ({ output: textOutput(message), isError: true });
+
 const registration = (
   declaration: PiTool,
   replay: NonNullable<ToolRegistration["replay"]>,
@@ -68,6 +70,16 @@ const registration = (
   execute,
 });
 
+const decodePathArguments = Schema.decodeUnknownSync(Schema.Struct({ path: Schema.String }));
+
+// A tool that changes files is not run again after a reset, so the agent is told that the change
+// may or may not have happened.
+const changeInterruptedOutput = (tool: string, path: string) =>
+  failedOutput(
+    `The ${tool} of ${path} may or may not have been applied: the connection to the workspace was lost while it ran. ` +
+      `Check ${path} before running it again.`,
+  );
+
 const fileTool = (
   execute: CreatePiToolsResult["execute"],
   declaration: PiTool,
@@ -78,6 +90,17 @@ const fileTool = (
       { id: api.callId, name: declaration.name, arguments: args },
       context.abortSignal == null ? {} : { abortSignal: context.abortSignal },
     );
+
+    const wasChangeInterrupted =
+      !isReadOnly &&
+      executeResponse.isError &&
+      executeResponse.content.some(
+        (part) => part.type === "text" && part.text.includes(changeInterruptedMessage),
+      );
+
+    if (wasChangeInterrupted) {
+      return changeInterruptedOutput(declaration.name, decodePathArguments(args).path);
+    }
 
     return { output: executeResponse.content, isError: executeResponse.isError };
   });

@@ -133,6 +133,9 @@ const runExecTool = async (startCommand: () => Promise<object>) => {
   };
 };
 
+const changeInterruptedText = (tool: string, path: string) =>
+  `The ${tool} of ${path} may or may not have been applied: the connection to the workspace was lost while it ran. Check ${path} before running it again.`;
+
 const resetWorkspaceObject = (sessionId: string) =>
   env.WorkspaceObject.getByName(sessionId)
     .restart()
@@ -250,22 +253,51 @@ describe("the workspace's tools", () => {
     expect(readResult?.output).toContain("beta needle");
   });
 
-  it("write a file once after the workspace object resets", async () => {
+  it("report a write as possibly applied when the workspace object resets on its write, then write again", async () => {
     const sessionId = crypto.randomUUID();
 
     await idleSession(sessionId, null, "Say done.");
-    await resetWorkspaceObject(sessionId);
+    await env.WorkspaceObject.getByName(sessionId).resetOnNextCalls(1, "writeFile");
+    await sendFollowUp(sessionId, scriptedPrompt([writeNotes("written during the reset\n")]));
+
+    const [failedWrite] = (await toolResults(sessionId)).slice(-1);
+    const workspaceObject = env.WorkspaceObject.getByName(sessionId);
+
+    expect(failedWrite?.isError).toBe(true);
+    expect(failedWrite?.output).toBe(changeInterruptedText("write", notesPath));
+    expect((await workspaceObject.fileCallCountsByMethod()).writeFile ?? 0).toBeLessThanOrEqual(1);
+
     await sendFollowUp(sessionId, scriptedPrompt([writeNotes("written after the reset\n")]));
 
-    const [writeResult] = (await toolResults(sessionId)).slice(-1);
-    const workspaceObject = env.WorkspaceObject.getByName(sessionId);
+    const [recoveredWrite] = (await toolResults(sessionId)).slice(-1);
     const workspaceFiles = await workspaceObject.files();
 
-    expect(writeResult?.isError).toBe(false);
+    expect(recoveredWrite?.isError).toBe(false);
     expect(workspaceFiles.find(({ path }) => path === notesPath)?.text).toBe(
       "written after the reset\n",
     );
-    expect((await workspaceObject.fileCallCountsByMethod()).writeFile).toBe(1);
+  });
+
+  it("report a delete as possibly applied when the workspace object resets, then delete again", async () => {
+    const sessionId = crypto.randomUUID();
+    const deletePrompt = scriptedPrompt([{ name: "delete", arguments: { path: notesPath } }]);
+
+    await idleSession(sessionId, null, scriptedPrompt([notesCall]));
+    await resetWorkspaceObject(sessionId);
+    await sendFollowUp(sessionId, deletePrompt);
+
+    const [failedDelete] = (await toolResults(sessionId)).slice(-1);
+
+    expect(failedDelete?.isError).toBe(true);
+    expect(failedDelete?.output).toBe(changeInterruptedText("delete", notesPath));
+
+    await sendFollowUp(sessionId, deletePrompt);
+
+    const [recoveredDelete] = (await toolResults(sessionId)).slice(-1);
+    const workspaceFiles = await env.WorkspaceObject.getByName(sessionId).files();
+
+    expect(recoveredDelete?.isError).toBe(false);
+    expect(workspaceFiles.some(({ path }) => path === notesPath)).toBe(false);
   });
 
   it("run a command on the shell after the workspace object resets", async () => {
