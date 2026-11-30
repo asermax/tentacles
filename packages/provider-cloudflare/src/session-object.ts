@@ -73,10 +73,10 @@ const notFound = () =>
   HttpServerResponse.text("Session not found", { status: 404, headers: { [notFoundHeader]: "1" } });
 
 const objectDependencies = Effect.gen(function* () {
+  // The Claude object is yielded so the Worker binds it, which the environment carries by name.
   return {
     state: yield* Cloudflare.DurableObjectState,
     registries: yield* RegistryObject,
-    // Yielded so the Worker binds the Claude object, which the environment carries by name.
     claude: yield* ClaudeObject,
     ai: yield* Cloudflare.Workers.AI(),
     browser: yield* Cloudflare.Browser("BROWSER"),

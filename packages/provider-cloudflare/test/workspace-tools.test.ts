@@ -1,13 +1,12 @@
-import { getWorkspace } from "@cloudflare/computer";
+import { getWorkspace, isWorkspaceError, type WorkspaceRuntimeEvent } from "@cloudflare/computer";
 import { describe, expect, it } from "@effect/vitest";
 import { env } from "cloudflare:workers";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import type { WorkspaceRuntimeEvent } from "@cloudflare/computer";
-
-import type { WorkspaceMembers } from "../src/computer/recovering-workspace";
-import { workspaceTools } from "../src/computer/workspace-tools";
+import type { RecoveringWorkspace } from "../src/computer/recovering-workspace";
+import { isWorkspaceReset } from "../src/computer/workspace-reset";
+import { workspaceTools, type ExecResult } from "../src/computer/workspace-tools";
 import {
   sendFollowUp,
   idleSession,
@@ -19,30 +18,37 @@ import {
 
 const notesCall = writeNotes("alpha\nbeta needle\ngamma\n");
 
-const decodeExecDetails = Schema.decodeUnknownSync(
-  Schema.fromJsonString(
-    Schema.Struct({
-      command: Schema.String,
-      backend: Schema.String,
-      exitCode: Schema.optionalKey(Schema.NullOr(Schema.Int)),
-      stdout: Schema.optionalKey(Schema.String),
-      stderr: Schema.optionalKey(Schema.String),
-      error: Schema.optionalKey(Schema.String),
-    }),
-  ),
-);
+const commandFields = { command: Schema.String, backend: Schema.String };
 
-const execDetails = (output: string | undefined) => decodeExecDetails(output ?? "");
+const ranFields = {
+  ...commandFields,
+  exitCode: Schema.NullOr(Schema.Int),
+  stdout: Schema.String,
+  stderr: Schema.String,
+};
 
-// A handle whose first read gives one line of stdout and whose second fails with a reset.
-const lostConnectionHandle = () => {
+const ExecResultSchema: Schema.Codec<ExecResult> = Schema.Union([
+  Schema.Struct({ ...ranFields, error: Schema.String }),
+  Schema.Struct({ ...commandFields, error: Schema.String }),
+  Schema.Struct(ranFields),
+]);
+
+const isReset = (cause: unknown) => isWorkspaceReset(cause, isWorkspaceError);
+
+const decodeExecResult = Schema.decodeUnknownSync(Schema.fromJsonString(ExecResultSchema));
+
+const execResultOf = (output: string | undefined) =>
+  decodeExecResult(output ?? "", { onExcessProperty: "error" });
+
+// A handle whose first read gives one line of stdout and whose second fails with the given error.
+const failingHandle = (failure: Error) => {
   let isFirstRead = true;
 
   return Object.assign(
     new ReadableStream<WorkspaceRuntimeEvent<"utf8"> | WorkspaceRuntimeEvent>({
       pull: (controller) => {
         if (!isFirstRead) {
-          controller.error(new Error("Durable Object reset because its code was updated."));
+          controller.error(failure);
 
           return;
         }
@@ -63,16 +69,14 @@ const lostConnectionHandle = () => {
 
 // Runs the workspace tools' exec on the shell over a client whose runtime.exec is the given one,
 // and gives how often it was called and what the tool answered.
-const runExecTool = async (
-  startCommand: () => Promise<ReturnType<typeof lostConnectionHandle>>,
-) => {
+const runExecTool = async (startCommand: () => Promise<ReturnType<typeof failingHandle>>) => {
   const loadedClient = await getWorkspace(env.WorkspaceObject.getByName(crypto.randomUUID()));
   let execCalls = 0;
 
   // SAFETY: the fake replaces only exec, with one that answers the handle the tool reads; the
   // loaded client's own members answer the rest.
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const client = {
+  const recoveringWorkspace = {
     fs: loadedClient.fs,
     runtime: {
       ...loadedClient.runtime,
@@ -82,9 +86,10 @@ const runExecTool = async (
         return startCommand();
       },
     },
-  } as WorkspaceMembers;
+    isReset,
+  } as RecoveringWorkspace;
 
-  const tools = await Effect.runPromise(workspaceTools(client));
+  const tools = await Effect.runPromise(workspaceTools(recoveringWorkspace));
   const execTool = tools.find(({ name }) => name === "exec");
 
   if (execTool == null) {
@@ -104,18 +109,18 @@ const runExecTool = async (
     ): ReturnType<Execute>;
   };
 
-  const execResult = await callableTool.execute(
+  const toolResult = await callableTool.execute(
     { command: "echo partial; sleep 5", backend: "shell" },
     { callId: "exec-call", output: () => undefined },
     {},
   );
 
-  const [execContent] = execResult.output ?? [];
+  const [execContent] = toolResult.output ?? [];
 
   return {
-    execCalls: () => execCalls,
-    isError: execResult.isError,
-    details: execDetails(
+    execCalls,
+    isError: toolResult.isError,
+    execResult: execResultOf(
       execContent != null && "text" in execContent ? execContent.text : undefined,
     ),
   };
@@ -129,7 +134,10 @@ const resetWorkspaceObject = (sessionId: string) =>
 describe("the workspace's tools", () => {
   it("mark the tools that only read as safe to replay and the others as unsafe", async () => {
     const client = await getWorkspace(env.WorkspaceObject.getByName(crypto.randomUUID()));
-    const tools = await Effect.runPromise(workspaceTools(client));
+
+    const tools = await Effect.runPromise(
+      workspaceTools({ fs: client.fs, runtime: client.runtime, isReset }),
+    );
 
     expect(Object.fromEntries(tools.map(({ name, replay }) => [name, replay]))).toEqual({
       read: "safe",
@@ -181,7 +189,7 @@ describe("the workspace's tools", () => {
     const [execToolResult] = await toolResults(sessionId);
 
     expect(execToolResult?.isError).toBe(false);
-    expect(execDetails(execToolResult?.output)).toEqual({
+    expect(execResultOf(execToolResult?.output)).toEqual({
       command: "echo hi",
       backend: "shell",
       exitCode: 0,
@@ -207,7 +215,7 @@ describe("the workspace's tools", () => {
     const [execToolResult] = await toolResults(sessionId);
 
     expect(execToolResult?.isError).toBe(true);
-    expect(execDetails(execToolResult?.output)).toMatchObject({
+    expect(execResultOf(execToolResult?.output)).toMatchObject({
       exitCode: 3,
       stdout: "out\n",
       stderr: "err\n",
@@ -239,11 +247,13 @@ describe("the workspace's tools", () => {
 
     const [writeResult] = (await toolResults(sessionId)).slice(-1);
     const workspaceObject = env.WorkspaceObject.getByName(sessionId);
-    const files = await workspaceObject.files();
+    const workspaceFiles = await workspaceObject.files();
 
     expect(writeResult?.isError).toBe(false);
-    expect(files.find(({ path }) => path === notesPath)?.text).toBe("written after the reset\n");
-    expect((await workspaceObject.receivedFileCalls()).writeFile).toBe(1);
+    expect(workspaceFiles.find(({ path }) => path === notesPath)?.text).toBe(
+      "written after the reset\n",
+    );
+    expect((await workspaceObject.fileCallCountsByMethod()).writeFile).toBe(1);
   });
 
   it("run a command on the shell after the workspace object resets", async () => {
@@ -256,25 +266,25 @@ describe("the workspace's tools", () => {
       scriptedPrompt([{ name: "exec", arguments: { command: "echo hi", backend: "shell" } }]),
     );
 
-    const [execResult] = (await toolResults(sessionId)).slice(-1);
+    const [execToolResult] = (await toolResults(sessionId)).slice(-1);
 
-    expect(execResult?.isError).toBe(false);
-    expect(execDetails(execResult?.output)).toMatchObject({ exitCode: 0, stdout: "hi\n" });
+    expect(execToolResult?.isError).toBe(false);
+    expect(execResultOf(execToolResult?.output)).toMatchObject({ exitCode: 0, stdout: "hi\n" });
   });
 
   it("report an error when the workspace object resets on a read and on its retry, then read again", async () => {
     const sessionId = crypto.randomUUID();
-    const readNotes = scriptedPrompt([{ name: "read", arguments: { path: notesPath } }]);
+    const readNotesPrompt = scriptedPrompt([{ name: "read", arguments: { path: notesPath } }]);
 
     await idleSession(sessionId, null, scriptedPrompt([notesCall]));
     await env.WorkspaceObject.getByName(sessionId).resetOnNextCalls(2);
-    await sendFollowUp(sessionId, readNotes);
+    await sendFollowUp(sessionId, readNotesPrompt);
 
     const [failedRead] = (await toolResults(sessionId)).slice(-1);
 
     expect(failedRead?.isError).toBe(true);
 
-    await sendFollowUp(sessionId, readNotes);
+    await sendFollowUp(sessionId, readNotesPrompt);
 
     const [recoveredRead] = (await toolResults(sessionId)).slice(-1);
 
@@ -296,15 +306,17 @@ describe("the workspace's tools", () => {
 
     expect(readResult?.isError).toBe(true);
     expect(readResult?.output).toContain(missingPath);
-    expect(await env.WorkspaceObject.getByName(sessionId).receivedFileCalls()).toEqual({ stat: 1 });
+    expect((await env.WorkspaceObject.getByName(sessionId).fileCallCountsByMethod()).stat).toBe(1);
   });
 
   it("report a command that started when the connection is lost without running it again", async () => {
-    const { execCalls, details, isError } = await runExecTool(async () => lostConnectionHandle());
+    const { execCalls, execResult, isError } = await runExecTool(async () =>
+      failingHandle(new Error("Durable Object reset because its code was updated.")),
+    );
 
-    expect(execCalls()).toBe(1);
+    expect(execCalls).toBe(1);
     expect(isError).toBe(true);
-    expect(details).toEqual({
+    expect(execResult).toEqual({
       command: "echo partial; sleep 5",
       backend: "shell",
       exitCode: null,
@@ -316,27 +328,27 @@ describe("the workspace's tools", () => {
   });
 
   it("report a command that did not start with the failure's message", async () => {
-    const { execCalls, details, isError } = await runExecTool(async () => {
+    const { execCalls, execResult, isError } = await runExecTool(async () => {
       throw new Error("The container would not start");
     });
 
-    expect(execCalls()).toBe(1);
+    expect(execCalls).toBe(1);
     expect(isError).toBe(true);
-    expect(details).toEqual({
+    expect(execResult).toEqual({
       command: "echo partial; sleep 5",
       backend: "shell",
       error: "The command did not start on the shell backend: The container would not start",
     });
   });
 
-  it("report a command that did not start when the workspace object reset on its start", async () => {
-    const { execCalls, details, isError } = await runExecTool(async () => {
+  it("report a command that did not start when its start fails with a reset", async () => {
+    const { execCalls, execResult, isError } = await runExecTool(async () => {
       throw new Error("Durable Object reset because its code was updated.");
     });
 
-    expect(execCalls()).toBe(1);
+    expect(execCalls).toBe(1);
     expect(isError).toBe(true);
-    expect(details).toEqual({
+    expect(execResult).toEqual({
       command: "echo partial; sleep 5",
       backend: "shell",
       error:

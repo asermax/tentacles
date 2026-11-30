@@ -1,4 +1,3 @@
-import type * as Computer from "@cloudflare/computer";
 import type { WorkspaceRuntimeExecOptions } from "@cloudflare/computer";
 import type { ExecInput } from "@cloudflare/computer/tools/core";
 import type { CreatePiToolsResult, PiTool } from "@cloudflare/computer/tools/pi-ai";
@@ -11,8 +10,7 @@ import * as Match from "effect/Match";
 import * as Schema from "effect/Schema";
 
 import { workspaceBackends } from "../workspace-names";
-import type { WorkspaceMembers } from "./recovering-workspace";
-import { isWorkspaceReset } from "./workspace-reset";
+import type { RecoveringWorkspace } from "./recovering-workspace";
 
 // What each backend can run in this setup, in front of Computer's own text, so the model picks a
 // backend from what the workspace really does.
@@ -46,27 +44,32 @@ const decodeExecArguments = Schema.decodeUnknownSync(ExecArguments);
 
 const textOutput = (content: string) => [{ type: "text" as const, text: content }];
 
-// An exec result with an `error` field is a failure, and the fields beside it say how far the command
-// got: with none of the others it never started, with the others it did.
-interface ExecFailure {
+interface ExecRan {
   readonly command: string;
   readonly backend: string;
-  readonly error: string;
-  readonly exitCode?: number | null;
-  readonly stdout?: string;
-  readonly stderr?: string;
+  readonly exitCode: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
 }
 
-const failureOutput = (details: ExecFailure) => ({
-  output: textOutput(JSON.stringify(details)),
-  isError: true,
-});
+interface ExecInterrupted extends ExecRan {
+  readonly error: string;
+}
 
-// An exec whose command started is never run again: the reset may have come after the command did
-// part or all of its work.
-const connectionLostMessage = (backend: string) =>
-  `The command started on the ${backend} backend, but the connection to the workspace was lost before it finished. ` +
-  "It may have run in part or in full: check its effects before running it again.";
+interface ExecNotStarted extends Pick<ExecRan, "command" | "backend"> {
+  readonly error: string;
+}
+
+/**
+ * What the exec tool answers, as JSON. An `error` field always means the tool failed, and the other
+ * fields say how far the command got.
+ */
+export type ExecResult = ExecRan | ExecInterrupted | ExecNotStarted;
+
+const execOutput = (execResult: ExecResult) => ({
+  output: textOutput(JSON.stringify(execResult)),
+  isError: "error" in execResult || execResult.exitCode !== 0,
+});
 
 const registration = (
   declaration: PiTool,
@@ -96,11 +99,7 @@ const fileTool = (
 
 // Computer's own exec returns only when the command ends. This one reads the client's exec events,
 // so each line reaches the live output as the command prints it.
-const execTool = (
-  client: WorkspaceMembers,
-  declaration: PiTool,
-  isWorkspaceError: typeof Computer.isWorkspaceError,
-) =>
+const execTool = (workspace: RecoveringWorkspace, declaration: PiTool) =>
   registration(declaration, "unsafe", async (args, api, context) => {
     const { command, backend, cwd, env } = decodeExecArguments(args);
 
@@ -120,7 +119,7 @@ const execTool = (
         execOptions.env = env;
       }
 
-      const execution = await client.runtime.exec(command, execOptions);
+      const execution = await workspace.runtime.exec(command, execOptions);
 
       hasStarted = true;
 
@@ -146,41 +145,40 @@ const execTool = (
         );
       }
 
-      return {
-        output: textOutput(JSON.stringify({ command, backend, exitCode, stdout, stderr })),
-        isError: exitCode !== 0,
-      };
+      return execOutput({ command, backend, exitCode, stdout, stderr });
     } catch (error) {
       if (!hasStarted) {
-        return failureOutput({
+        return execOutput({
           command,
           backend,
           error: `The command did not start on the ${backend} backend: ${messageOf(error)}`,
         });
       }
 
-      return failureOutput({
+      // A command that started is never run again after a reset: the reset may have come after the
+      // command did part or all of its work.
+      return execOutput({
         command,
         backend,
         exitCode,
         stdout,
         stderr,
-        error: isWorkspaceReset(error, isWorkspaceError)
-          ? connectionLostMessage(backend)
+        error: workspace.isReset(error)
+          ? `The command started on the ${backend} backend, but the connection to the workspace was lost before it finished. ` +
+            "It may have run in part or in full: check its effects before running it again."
           : messageOf(error),
       });
     }
   });
 
 /**
- * The tools the agent works the workspace with, over Computer's client for the session's workspace
+ * The tools the agent works the workspace with, over the recovering client of the session's workspace
  * object: its file tools, and exec on the shell and the container.
  */
-export const workspaceTools = (client: WorkspaceMembers) =>
+export const workspaceTools = (workspace: RecoveringWorkspace) =>
   Effect.promise(async () => {
     const { createPiTools, forPiTools } = await import("@cloudflare/computer/tools/pi-ai");
-    const { isWorkspaceError } = await import("@cloudflare/computer");
-    const piTools = createPiTools({ workspace: client, exec: { backends: execBackends } });
+    const piTools = createPiTools({ workspace, exec: { backends: execBackends } });
 
     const readOnlyNames = new Set(
       forPiTools(piTools)()
@@ -190,7 +188,7 @@ export const workspaceTools = (client: WorkspaceMembers) =>
 
     return piTools.tools.map((declaration) =>
       declaration.name === "exec"
-        ? execTool(client, declaration, isWorkspaceError)
+        ? execTool(workspace, declaration)
         : fileTool(piTools.execute, declaration, readOnlyNames.has(declaration.name)),
     );
   });

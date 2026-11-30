@@ -41,13 +41,13 @@ describe("a workspace call's failure", () => {
   });
 
   it("is not a reset when Computer marks it as a workspace error, whatever its message", () => {
-    const missingPath = createWorkspaceError(
+    const missingPathError = createWorkspaceError(
       "ENOENT",
       "no such path",
       "/workspace/repo/websocket closed.log",
     );
 
-    expect(isReset(missingPath)).toBe(false);
+    expect(isReset(missingPathError)).toBe(false);
   });
 
   it("is not a reset when it is any other error", () => {

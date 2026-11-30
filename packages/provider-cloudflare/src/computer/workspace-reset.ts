@@ -4,7 +4,7 @@ const maximumCauseDepth = 8;
 
 // The messages a workspace object's reset gives its callers, then the connection failures Computer
 // itself retries on. Computer keeps its list private, so it is repeated here.
-const resetMessages = [
+const resetMessagePatterns = [
   /reset because its code was updated/i,
   /this script has been upgraded/i,
   /network connection lost/i,
@@ -23,20 +23,16 @@ const resetMessages = [
   /container exited/i,
 ];
 
-const errorsOf = (cause: unknown) => {
-  const errors: Error[] = [];
-  let current = cause;
+const causeChainOf = (cause: unknown) => {
+  const causeChain: Error[] = [];
+  let currentCause = cause;
 
-  while (
-    errors.length < maximumCauseDepth &&
-    current instanceof Error &&
-    !errors.includes(current)
-  ) {
-    errors.push(current);
-    current = current.cause;
+  while (causeChain.length < maximumCauseDepth && currentCause instanceof Error) {
+    causeChain.push(currentCause);
+    currentCause = currentCause.cause;
   }
 
-  return errors;
+  return causeChain;
 };
 
 /**
@@ -51,4 +47,6 @@ export const isWorkspaceReset = (
   isWorkspaceError: typeof Computer.isWorkspaceError,
 ) =>
   !isWorkspaceError(cause) &&
-  errorsOf(cause).some(({ message }) => resetMessages.some((pattern) => pattern.test(message)));
+  causeChainOf(cause).some(({ message }) =>
+    resetMessagePatterns.some((pattern) => pattern.test(message)),
+  );

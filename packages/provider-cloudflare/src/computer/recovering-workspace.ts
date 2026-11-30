@@ -6,16 +6,15 @@ import { isWorkspaceReset } from "./workspace-reset";
 
 type ForwardedMember = "fs" | "runtime";
 
-/** The members of Computer's client the tools call. */
-export type WorkspaceMembers = Pick<Computer.LazyWorkspaceClient, ForwardedMember>;
-
 type Methods<Outcome = unknown> = Record<string, (...args: unknown[]) => Promise<Outcome>>;
 
-const methodsOf = (members: WorkspaceMembers[ForwardedMember]) =>
-  // SAFETY: Computer's client answers every method of its members as a promise of its result, which
-  // is how its own forwarding proxy calls them.
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  members as Methods;
+/**
+ * The members of Computer's client the tools call, and the test of whether a failed call means the
+ * workspace object reset.
+ */
+export interface RecoveringWorkspace extends Pick<Computer.LazyWorkspaceClient, ForwardedMember> {
+  readonly isReset: (cause: unknown) => boolean;
+}
 
 /**
  * Computer's client for one workspace object, rebuilt when the object resets. Computer's client
@@ -30,11 +29,13 @@ const methodsOf = (members: WorkspaceMembers[ForwardedMember]) =>
 export const recoveringWorkspace = async (
   stub: () => DurableObjectStub<WorkspaceObject>,
   computer: Pick<typeof Computer, "getWorkspace" | "isWorkspaceError">,
-): Promise<WorkspaceMembers> => {
+): Promise<RecoveringWorkspace> => {
   const firstClient = computer.getWorkspace(stub());
   const loadedBackends = (await firstClient).runtime.backends();
 
   let currentClient = firstClient;
+
+  const isReset = (cause: unknown) => isWorkspaceReset(cause, computer.isWorkspaceError);
 
   const callWithRecovery = async <Outcome>(
     call: (client: Computer.LazyWorkspaceClient) => Promise<Outcome>,
@@ -44,7 +45,7 @@ export const recoveringWorkspace = async (
     try {
       return await call(attemptedClient);
     } catch (error) {
-      if (!isWorkspaceReset(error, computer.isWorkspaceError)) {
+      if (!isReset(error)) {
         throw error;
       }
 
@@ -59,7 +60,7 @@ export const recoveringWorkspace = async (
 
   // Forwards the way Computer's own lazy client does: every name is a method, called on whichever
   // client is current, except the ones the recovering client answers itself.
-  const forward = <Member extends ForwardedMember>(
+  const forwardMember = <Member extends ForwardedMember>(
     member: Member,
     ownMethods: ReadonlyMap<string, unknown> = new Map(),
   ) =>
@@ -74,12 +75,18 @@ export const recoveringWorkspace = async (
         }
 
         return (...args: unknown[]) =>
-          callWithRecovery(async (client) => methodsOf(client[member])[name]?.(...args));
+          callWithRecovery(async (client) =>
+            // SAFETY: Computer's client answers every method of its members as a promise of its
+            // result, which is how its own forwarding proxy calls them.
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+            (client[member] as Methods)[name]?.(...args),
+          );
       },
     });
 
   return {
-    fs: forward("fs"),
-    runtime: forward("runtime", new Map([["backends", () => loadedBackends]])),
+    fs: forwardMember("fs"),
+    runtime: forwardMember("runtime", new Map([["backends", () => loadedBackends]])),
+    isReset,
   };
 };

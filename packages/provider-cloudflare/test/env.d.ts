@@ -24,8 +24,8 @@ interface WorkspaceRpc extends Rpc.DurableObjectBranded {
   destroy(): void;
   failNextDestroy(): void;
   restart(): void;
-  resetOnNextCalls(count: number): Promise<void>;
-  receivedFileCalls(): Readonly<Record<string, number>>;
+  resetOnNextCalls(resetCount: number): Promise<void>;
+  fileCallCountsByMethod(): Readonly<Record<string, number>>;
   requestedInstances(): Promise<ReadonlyArray<string | undefined>>;
   containerExecEnvironment(
     callerEnvironment: Record<string, string>,

@@ -32,34 +32,34 @@ export class WorkspaceObject extends DeployedWorkspaceObject {
     this.#instrumentFileCalls();
   }
 
-  fileCallCounts = {};
+  countsByFileMethod = {};
 
   // Aborts the object, as a platform reset does: the next call runs on a new instance.
   restart() {
     this.ctx.abort(resetReason);
   }
 
-  // Makes the object reset on each of its next `count` calls to the workspace files, instead of
+  // Makes the object reset on each of its next `resetCount` calls to the workspace files, instead of
   // running them.
-  async resetOnNextCalls(count) {
-    this.ctx.storage.kv.put(pendingResetsKey, count);
+  async resetOnNextCalls(resetCount) {
+    this.ctx.storage.kv.put(pendingResetsKey, resetCount);
 
     await this.ctx.storage.sync();
   }
 
   // How many calls to the workspace files this instance received, by method.
-  receivedFileCalls() {
-    return this.fileCallCounts;
+  fileCallCountsByMethod() {
+    return this.countsByFileMethod;
   }
 
   #instrumentFileCalls() {
-    const files = this.workspace.fs;
+    const workspaceFs = this.workspace.fs;
 
     for (const method of instrumentedFileMethods) {
-      const run = files[method].bind(files);
+      const originalMethod = workspaceFs[method].bind(workspaceFs);
 
-      files[method] = async (...args) => {
-        this.fileCallCounts[method] = (this.fileCallCounts[method] ?? 0) + 1;
+      workspaceFs[method] = async (...args) => {
+        this.countsByFileMethod[method] = (this.countsByFileMethod[method] ?? 0) + 1;
 
         const pendingResets = this.ctx.storage.kv.get(pendingResetsKey) ?? 0;
 
@@ -71,7 +71,7 @@ export class WorkspaceObject extends DeployedWorkspaceObject {
           this.ctx.abort(resetReason);
         }
 
-        return run(...args);
+        return originalMethod(...args);
       };
     }
   }
