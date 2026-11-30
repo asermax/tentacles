@@ -132,10 +132,16 @@ const execTool = (
         }
 
         return {
-          output: [
-            ...textOutput(JSON.stringify({ command, backend, exitCode, stdout, stderr })),
-            ...textOutput(connectionLostMessage(backend)),
-          ],
+          output: textOutput(
+            JSON.stringify({
+              command,
+              backend,
+              exitCode,
+              stdout,
+              stderr,
+              error: connectionLostMessage(backend),
+            }),
+          ),
           isError: true,
         };
       }
