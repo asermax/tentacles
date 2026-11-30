@@ -1,4 +1,9 @@
-import { getWorkspace, isWorkspaceError, type WorkspaceRuntimeEvent } from "@cloudflare/computer";
+import {
+  getWorkspace,
+  isWorkspaceError,
+  type WorkspaceRuntimeEvent,
+  type WorkspaceRuntimeResult,
+} from "@cloudflare/computer";
 import { describe, expect, it } from "@effect/vitest";
 import { env } from "cloudflare:workers";
 import * as Effect from "effect/Effect";
@@ -26,41 +31,57 @@ const decodeExecResult = Schema.decodeUnknownSync(Schema.fromJsonString(ExecResu
 const execResultOf = (output: string | undefined) =>
   decodeExecResult(output ?? "", { onExcessProperty: "error" });
 
-// A handle whose first read gives one line of stdout and whose second fails with the given error.
-const failingHandle = (failure: Error) => {
+type HandleResult = () => Promise<Pick<WorkspaceRuntimeResult, "status" | "exitCode">>;
+
+// A handle whose first read gives one line of stdout and whose second ends the stream as the given
+// function does, with the given answer to result().
+const partialHandle = (
+  endStream: (controller: ReadableStreamDefaultController) => void,
+  result: HandleResult,
+) => {
   let isFirstRead = true;
 
   return Object.assign(
     new ReadableStream<WorkspaceRuntimeEvent<"utf8"> | WorkspaceRuntimeEvent>({
       pull: (controller) => {
         if (!isFirstRead) {
-          controller.error(failure);
+          endStream(controller);
 
           return;
         }
 
         isFirstRead = false;
-        controller.enqueue({ id: "lost", seq: 0, name: "stdout", value: "partial\n" });
+        controller.enqueue({ id: "partial", seq: 0, name: "stdout", value: "partial\n" });
       },
     }),
     {
-      id: "lost",
+      id: "partial",
       backend: "shell",
-      result: () => Promise.reject(new Error("The lost command has no result")),
+      result,
       kill: async () => undefined,
       [Symbol.dispose]: () => undefined,
     },
   );
 };
 
+const failingHandle = (failure: Error) =>
+  partialHandle(
+    (controller) => controller.error(failure),
+    () => Promise.reject(new Error("The failed command has no result")),
+  );
+
+const endedWithoutExitHandle = (result: HandleResult) =>
+  partialHandle((controller) => controller.close(), result);
+
 // Runs the workspace tools' exec on the shell over a client whose runtime.exec is the given one,
 // and gives how often it was called and what the tool answered.
-const runExecTool = async (startCommand: () => Promise<ReturnType<typeof failingHandle>>) => {
+const runExecTool = async (startCommand: () => Promise<object>) => {
   const loadedClient = await getWorkspace(env.WorkspaceObject.getByName(crypto.randomUUID()));
   let execCalls = 0;
 
-  // SAFETY: the fake replaces only exec, with one that answers the handle the tool reads; the
-  // loaded client's own members answer the rest.
+  // SAFETY: the fake replaces only exec, with one that answers the handle the tool reads (its
+  // events and a result() with only a status and an exit code); the loaded client's own members
+  // answer the rest.
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const recoveringWorkspace = {
     fs: loadedClient.fs,
@@ -335,6 +356,106 @@ describe("the workspace's tools", () => {
         stdout: "partial\n",
         stderr: "",
         error: "The output stream broke",
+      }),
+    );
+  });
+
+  it("report a command whose events end without an exit code as ran when its result completed", async () => {
+    const { execCalls, execResult, isError } = await runExecTool(async () =>
+      endedWithoutExitHandle(async () => ({ status: "completed", exitCode: 0 })),
+    );
+
+    expect(execCalls).toBe(1);
+    expect(isError).toBe(false);
+    expect(execResult).toEqual(
+      ExecResult.cases.ran.make({
+        command: "echo partial; sleep 5",
+        backend: "shell",
+        exitCode: 0,
+        stdout: "partial\n",
+        stderr: "",
+      }),
+    );
+  });
+
+  it("report a command whose events end without an exit code as ran with a failing code of its result", async () => {
+    const { execResult, isError } = await runExecTool(async () =>
+      endedWithoutExitHandle(async () => ({ status: "completed", exitCode: 7 })),
+    );
+
+    expect(isError).toBe(true);
+    expect(execResult).toMatchObject({ exitCode: 7, stdout: "partial\n" });
+    expect(ExecResult.guards.ran(execResult)).toBe(true);
+  });
+
+  it("report a command whose events end without an exit code as interrupted when its result is cancelled", async () => {
+    const { execCalls, execResult, isError } = await runExecTool(async () =>
+      endedWithoutExitHandle(async () => ({ status: "cancelled", exitCode: 0 })),
+    );
+
+    expect(execCalls).toBe(1);
+    expect(isError).toBe(true);
+    expect(execResult).toEqual(
+      ExecResult.cases.interrupted.make({
+        command: "echo partial; sleep 5",
+        backend: "shell",
+        exitCode: null,
+        stdout: "partial\n",
+        stderr: "",
+        error: "The command on the shell backend ended without an exit code: cancelled.",
+      }),
+    );
+  });
+
+  it("report a command whose events end without an exit code as interrupted when its result is failed", async () => {
+    const { execResult, isError } = await runExecTool(async () =>
+      endedWithoutExitHandle(async () => ({ status: "failed", exitCode: 1 })),
+    );
+
+    expect(isError).toBe(true);
+    expect(execResult).toMatchObject({
+      exitCode: null,
+      error: "The command on the shell backend ended without an exit code: failed.",
+    });
+    expect(ExecResult.guards.interrupted(execResult)).toBe(true);
+  });
+
+  it("report a command whose events end without an exit code as interrupted by a lost connection when its result fails with a reset", async () => {
+    const { execCalls, execResult, isError } = await runExecTool(async () =>
+      endedWithoutExitHandle(() =>
+        Promise.reject(new Error("Durable Object reset because its code was updated.")),
+      ),
+    );
+
+    expect(execCalls).toBe(1);
+    expect(isError).toBe(true);
+    expect(execResult).toEqual(
+      ExecResult.cases.interrupted.make({
+        command: "echo partial; sleep 5",
+        backend: "shell",
+        exitCode: null,
+        stdout: "partial\n",
+        stderr: "",
+        error:
+          "The command started on the shell backend, but the connection to the workspace was lost before it finished. It may have run in part or in full: check its effects before running it again.",
+      }),
+    );
+  });
+
+  it("report a command whose events end without an exit code as interrupted with the message of a result that fails", async () => {
+    const { execResult, isError } = await runExecTool(async () =>
+      endedWithoutExitHandle(() => Promise.reject(new Error("The result could not be read"))),
+    );
+
+    expect(isError).toBe(true);
+    expect(execResult).toEqual(
+      ExecResult.cases.interrupted.make({
+        command: "echo partial; sleep 5",
+        backend: "shell",
+        exitCode: null,
+        stdout: "partial\n",
+        stderr: "",
+        error: "The result could not be read",
       }),
     );
   });

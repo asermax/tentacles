@@ -130,6 +130,25 @@ const execTool = (workspace: RecoveringWorkspace, declaration: PiTool) =>
         );
       }
 
+      if (exitCode == null) {
+        const { status, exitCode: resultExitCode } = await execution.result();
+
+        if (status !== "completed") {
+          return execOutput(
+            ExecResult.cases.interrupted.make({
+              command,
+              backend,
+              exitCode: null,
+              stdout,
+              stderr,
+              error: `The command on the ${backend} backend ended without an exit code: ${status}.`,
+            }),
+          );
+        }
+
+        exitCode = resultExitCode;
+      }
+
       return execOutput(ExecResult.cases.ran.make({ command, backend, exitCode, stdout, stderr }));
     } catch (error) {
       if (!hasStarted) {
