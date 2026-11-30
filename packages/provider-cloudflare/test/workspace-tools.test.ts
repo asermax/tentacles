@@ -24,15 +24,102 @@ const decodeExecDetails = Schema.decodeUnknownSync(
     Schema.Struct({
       command: Schema.String,
       backend: Schema.String,
-      exitCode: Schema.NullOr(Schema.Int),
-      stdout: Schema.String,
-      stderr: Schema.String,
+      exitCode: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+      stdout: Schema.optionalKey(Schema.String),
+      stderr: Schema.optionalKey(Schema.String),
       error: Schema.optionalKey(Schema.String),
     }),
   ),
 );
 
 const execDetails = (output: string | undefined) => decodeExecDetails(output ?? "");
+
+// A handle whose first read gives one line of stdout and whose second fails with a reset.
+const lostConnectionHandle = () => {
+  let isFirstRead = true;
+
+  return Object.assign(
+    new ReadableStream<WorkspaceRuntimeEvent<"utf8"> | WorkspaceRuntimeEvent>({
+      pull: (controller) => {
+        if (!isFirstRead) {
+          controller.error(new Error("Durable Object reset because its code was updated."));
+
+          return;
+        }
+
+        isFirstRead = false;
+        controller.enqueue({ id: "lost", seq: 0, name: "stdout", value: "partial\n" });
+      },
+    }),
+    {
+      id: "lost",
+      backend: "shell",
+      result: () => Promise.reject(new Error("The lost command has no result")),
+      kill: async () => undefined,
+      [Symbol.dispose]: () => undefined,
+    },
+  );
+};
+
+// Runs the workspace tools' exec on the shell over a client whose runtime.exec is the given one,
+// and gives how often it was called and what the tool answered.
+const runExecTool = async (
+  startCommand: () => Promise<ReturnType<typeof lostConnectionHandle>>,
+) => {
+  const loadedClient = await getWorkspace(env.WorkspaceObject.getByName(crypto.randomUUID()));
+  let execCalls = 0;
+
+  // SAFETY: the fake replaces only exec, with one that answers the handle the tool reads; the
+  // loaded client's own members answer the rest.
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const client = {
+    fs: loadedClient.fs,
+    runtime: {
+      ...loadedClient.runtime,
+      exec: () => {
+        execCalls += 1;
+
+        return startCommand();
+      },
+    },
+  } as WorkspaceMembers;
+
+  const tools = await Effect.runPromise(workspaceTools(client));
+  const execTool = tools.find(({ name }) => name === "exec");
+
+  if (execTool == null) {
+    throw new Error("The workspace tools have no exec");
+  }
+
+  type Execute = typeof execTool.execute;
+
+  // SAFETY: the exec tool reads only the call id and the live output from the api, and nothing
+  // from the context.
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const callableTool = execTool as {
+    execute(
+      args: Parameters<Execute>[0],
+      api: Pick<Parameters<Execute>[1], "callId" | "output">,
+      context: Partial<Parameters<Execute>[2]>,
+    ): ReturnType<Execute>;
+  };
+
+  const execResult = await callableTool.execute(
+    { command: "echo partial; sleep 5", backend: "shell" },
+    { callId: "exec-call", output: () => undefined },
+    {},
+  );
+
+  const [execContent] = execResult.output ?? [];
+
+  return {
+    execCalls: () => execCalls,
+    isError: execResult.isError,
+    details: execDetails(
+      execContent != null && "text" in execContent ? execContent.text : undefined,
+    ),
+  };
+};
 
 const resetWorkspaceObject = (sessionId: string) =>
   env.WorkspaceObject.getByName(sessionId)
@@ -213,85 +300,47 @@ describe("the workspace's tools", () => {
   });
 
   it("report a command that started when the connection is lost without running it again", async () => {
-    const loadedClient = await getWorkspace(env.WorkspaceObject.getByName(crypto.randomUUID()));
-    let execCalls = 0;
-    let isFirstRead = true;
+    const { execCalls, details, isError } = await runExecTool(async () => lostConnectionHandle());
 
-    const lostConnectionExecution = Object.assign(
-      new ReadableStream<WorkspaceRuntimeEvent<"utf8"> | WorkspaceRuntimeEvent>({
-        pull: (controller) => {
-          if (!isFirstRead) {
-            controller.error(new Error("Durable Object reset because its code was updated."));
-
-            return;
-          }
-
-          isFirstRead = false;
-          controller.enqueue({ id: "lost", seq: 0, name: "stdout", value: "partial\n" });
-        },
-      }),
-      {
-        id: "lost",
-        backend: "shell",
-        result: () => Promise.reject(new Error("The lost command has no result")),
-        kill: async () => undefined,
-        [Symbol.dispose]: () => undefined,
-      },
-    );
-
-    // SAFETY: the fake replaces only exec, with one that answers the handle the tool reads; the
-    // loaded client's own members answer the rest.
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-    const client = {
-      fs: loadedClient.fs,
-      runtime: {
-        ...loadedClient.runtime,
-        exec: async () => {
-          execCalls += 1;
-
-          return lostConnectionExecution;
-        },
-      },
-    } as WorkspaceMembers;
-
-    const tools = await Effect.runPromise(workspaceTools(client));
-    const execTool = tools.find(({ name }) => name === "exec");
-
-    if (execTool == null) {
-      throw new Error("The workspace tools have no exec");
-    }
-
-    type Execute = typeof execTool.execute;
-
-    // SAFETY: the exec tool reads only the call id and the live output from the api, and nothing
-    // from the context.
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-    const lostConnectionTool = execTool as {
-      execute(
-        args: Parameters<Execute>[0],
-        api: Pick<Parameters<Execute>[1], "callId" | "output">,
-        context: Partial<Parameters<Execute>[2]>,
-      ): ReturnType<Execute>;
-    };
-
-    const execResult = await lostConnectionTool.execute(
-      { command: "echo partial; sleep 5", backend: "shell" },
-      { callId: "lost-connection", output: () => undefined },
-      {},
-    );
-
-    const execContent = execResult.output?.[0];
-
-    expect(execCalls).toBe(1);
-    expect(execResult.isError).toBe(true);
-    expect(
-      execDetails(execContent != null && "text" in execContent ? execContent.text : undefined),
-    ).toMatchObject({
+    expect(execCalls()).toBe(1);
+    expect(isError).toBe(true);
+    expect(details).toEqual({
+      command: "echo partial; sleep 5",
       backend: "shell",
       exitCode: null,
       stdout: "partial\n",
+      stderr: "",
       error:
         "The command started on the shell backend, but the connection to the workspace was lost before it finished. It may have run in part or in full: check its effects before running it again.",
+    });
+  });
+
+  it("report a command that did not start with the failure's message", async () => {
+    const { execCalls, details, isError } = await runExecTool(async () => {
+      throw new Error("The container would not start");
+    });
+
+    expect(execCalls()).toBe(1);
+    expect(isError).toBe(true);
+    expect(details).toEqual({
+      command: "echo partial; sleep 5",
+      backend: "shell",
+      error: "The command did not start on the shell backend: The container would not start",
+    });
+  });
+
+  it("report a command that did not start when the workspace object reset on its start", async () => {
+    const { execCalls, details, isError } = await runExecTool(async () => {
+      throw new Error("Durable Object reset because its code was updated.");
+    });
+
+    expect(execCalls()).toBe(1);
+    expect(isError).toBe(true);
+    expect(details).toEqual({
+      command: "echo partial; sleep 5",
+      backend: "shell",
+      error:
+        "The command did not start on the shell backend: Durable Object reset because its code was updated.",
     });
   });
 

@@ -4,6 +4,7 @@ import type { ExecInput } from "@cloudflare/computer/tools/core";
 import type { CreatePiToolsResult, PiTool } from "@cloudflare/computer/tools/pi-ai";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { repositoryDirectory } from "@tentacles/contracts/workspace";
+import { messageOf } from "@tentacles/common/message-of";
 import { workspaceDirectory } from "@tentacles/worker-api/archive-kinds";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
@@ -44,6 +45,22 @@ const ExecArguments: Schema.Codec<
 const decodeExecArguments = Schema.decodeUnknownSync(ExecArguments);
 
 const textOutput = (content: string) => [{ type: "text" as const, text: content }];
+
+// An exec result with an `error` field is a failure, and the fields beside it say how far the command
+// got: with none of the others it never started, with the others it did.
+interface ExecFailure {
+  readonly command: string;
+  readonly backend: string;
+  readonly error: string;
+  readonly exitCode?: number | null;
+  readonly stdout?: string;
+  readonly stderr?: string;
+}
+
+const failureOutput = (details: ExecFailure) => ({
+  output: textOutput(JSON.stringify(details)),
+  isError: true,
+});
 
 // An exec whose command started is never run again: the reset may have come after the command did
 // part or all of its work.
@@ -87,6 +104,11 @@ const execTool = (
   registration(declaration, "unsafe", async (args, api, context) => {
     const { command, backend, cwd, env } = decodeExecArguments(args);
 
+    let hasStarted = false;
+    let stdout = "";
+    let stderr = "";
+    let exitCode: number | null = null;
+
     try {
       const execOptions: WorkspaceRuntimeExecOptions<"utf8"> = {
         backend,
@@ -100,50 +122,28 @@ const execTool = (
 
       const execution = await client.runtime.exec(command, execOptions);
 
+      hasStarted = true;
+
       const kill = () => void execution.kill().catch(() => undefined);
 
       context.abortSignal?.addEventListener("abort", kill, { once: true });
 
-      let stdout = "";
-      let stderr = "";
-      let exitCode: number | null = null;
-
-      try {
-        for await (const event of execution) {
-          Match.value(event).pipe(
-            Match.discriminatorsExhaustive("name")({
-              stdout: ({ value }) => {
-                stdout += value;
-                api.output(value);
-              },
-              stderr: ({ value }) => {
-                stderr += value;
-                api.output(value);
-              },
-              exit: ({ code }) => {
-                exitCode = code;
-              },
-            }),
-          );
-        }
-      } catch (error) {
-        if (!isWorkspaceReset(error, isWorkspaceError)) {
-          throw error;
-        }
-
-        return {
-          output: textOutput(
-            JSON.stringify({
-              command,
-              backend,
-              exitCode,
-              stdout,
-              stderr,
-              error: connectionLostMessage(backend),
-            }),
-          ),
-          isError: true,
-        };
+      for await (const event of execution) {
+        Match.value(event).pipe(
+          Match.discriminatorsExhaustive("name")({
+            stdout: ({ value }) => {
+              stdout += value;
+              api.output(value);
+            },
+            stderr: ({ value }) => {
+              stderr += value;
+              api.output(value);
+            },
+            exit: ({ code }) => {
+              exitCode = code;
+            },
+          }),
+        );
       }
 
       return {
@@ -151,7 +151,24 @@ const execTool = (
         isError: exitCode !== 0,
       };
     } catch (error) {
-      return { output: textOutput(String(error)), isError: true };
+      if (!hasStarted) {
+        return failureOutput({
+          command,
+          backend,
+          error: `The command did not start on the ${backend} backend: ${messageOf(error)}`,
+        });
+      }
+
+      return failureOutput({
+        command,
+        backend,
+        exitCode,
+        stdout,
+        stderr,
+        error: isWorkspaceReset(error, isWorkspaceError)
+          ? connectionLostMessage(backend)
+          : messageOf(error),
+      });
     }
   });
 
