@@ -14,7 +14,7 @@
     "test": "turbo run test",
     "build": "turbo run build",
     "dev": "turbo run dev",
-    "deploy": "APP_ENV=production varlock run -- pnpm --filter @tentacles/deploy deploy",
+    "deploy": "apps/deploy/deploy.sh",
     "prepare": "effect-tsgo patch && lefthook install"
   },
   "devDependencies": {
