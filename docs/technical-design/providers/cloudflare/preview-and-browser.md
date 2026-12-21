@@ -8,7 +8,7 @@ created: "2026-11-23"
 
 ## 🔭 Overview
 
-On Cloudflare, a preview URL is a public token subdomain, `https://<token>-tentacles-preview.asermax.com`. The Worker's preview route hands each request to the session's Durable Object through the object's `fetch`. The session object hands the request to its workspace Durable Object the same way. The workspace object forwards it to the app's port in the container with Computer's `fetchPort`, so plain requests and WebSockets both reach the app. The preview's browser is a Browser Run browser that the session object opens through its binding. agent-browser in the container connects to it with a `ws://` CDP URL, which the egress gateway answers itself by running the CDP relay.
+On Cloudflare, a preview URL is a public token subdomain, `https://<token>-<name>-preview.<zone>`, from the deploy's name and zone. A deploy with `TENTACLES_PREVIEWS` off has no preview route, and opening a preview fails with an error that says the deploy has no previews. The Worker's preview route hands each request to the session's Durable Object through the object's `fetch`. The session object hands the request to its workspace Durable Object the same way. The workspace object forwards it to the app's port in the container with Computer's `fetchPort`, so plain requests and WebSockets both reach the app. The preview's browser is a Browser Run browser that the session object opens through its binding. agent-browser in the container connects to it with a `ws://` CDP URL, which the egress gateway answers itself by running the CDP relay.
 
 ## 📩 Flow
 

@@ -24,13 +24,14 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
-import { browserLayer } from "./browser";
+import { browserLayer, disabledBrowserLayer } from "./browser";
 import { ClaudeObject } from "./claude-object";
 import { claudeObjectClass, claudeObjectName } from "./claude-names";
 import { codemodeSandboxClass, codeSandboxLayer } from "./codemode-sandbox";
 import { sendableCode } from "./close-code";
 import { modelProvidersLayer } from "./model-providers";
-import { CloudflarePreviewRouter } from "./preview-router";
+import { DeploymentConfig } from "./deployment";
+import { previewRouterLayer } from "./preview-router";
 import { RegistryObject, registryStoreLayer } from "./registry-object";
 import { sessionBindingsOf } from "./session-bindings";
 import { sessionDeletedReason } from "./session-deleted";
@@ -81,6 +82,7 @@ const objectDependencies = Effect.gen(function* () {
     ai: yield* Cloudflare.Workers.AI(),
     browser: yield* Cloudflare.Browser("BROWSER"),
     cdpSecret: yield* Config.Redacted("TENTACLES_CDP_SECRET").pipe(Effect.orDie),
+    deployment: yield* DeploymentConfig.pipe(Effect.orDie),
     workerEnvironment: yield* Cloudflare.WorkerEnvironment,
   };
 }).pipe(
@@ -90,7 +92,7 @@ const objectDependencies = Effect.gen(function* () {
 export const SessionObjectLive = SessionObject.make(
   Effect.map(
     objectDependencies,
-    ({ state, registries, ai, browser, cdpSecret, workerEnvironment }) =>
+    ({ state, registries, ai, browser, cdpSecret, deployment, workerEnvironment }) =>
       Effect.gen(function* () {
         const raw = state.raw;
 
@@ -136,11 +138,14 @@ export const SessionObjectLive = SessionObject.make(
             }),
           ),
           workspaceLayer(workspaces, sessionId),
-          browserLayer(yield* browser.raw, cdpSecret, raw.storage),
-          CloudflarePreviewRouter,
+          deployment.hasPreviews
+            ? browserLayer(deployment, yield* browser.raw, cdpSecret, raw.storage)
+            : disabledBrowserLayer,
+          previewRouterLayer(deployment),
           registryStoreLayer(registries),
           modelProvidersLayer(
             yield* ai.raw,
+            deployment.gatewayId,
             () => claudeObjects.getByName(claudeObjectName),
             sessionId,
           ),

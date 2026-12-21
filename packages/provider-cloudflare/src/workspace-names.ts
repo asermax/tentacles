@@ -1,6 +1,3 @@
-/** The Workspace Worker's script name; the tentacles Worker binds its class by it. */
-export const workspaceWorkerName = "tentacles-workspace";
-
 /** The class the Workspace Worker exports, and the name of the binding to it. */
 export const workspaceObjectClass = "WorkspaceObject";
 

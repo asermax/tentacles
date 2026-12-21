@@ -6,9 +6,6 @@ import * as Layer from "effect/Layer";
 
 import type { CodemodeSandbox } from "./codemode-worker";
 
-/** The codemode Worker's script name; the tentacles Worker binds its class by it. */
-export const codemodeWorkerName = "tentacles-codemode";
-
 /** The class the codemode Worker exports, and the name of the binding to it. */
 export const codemodeSandboxClass = "CodemodeSandbox";
 

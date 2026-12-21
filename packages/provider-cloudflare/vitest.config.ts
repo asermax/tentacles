@@ -5,11 +5,11 @@ import { bundleDir, compatibility, workspaceBundleDir } from "./test/bundle-work
 import { echo } from "./test/echo";
 import { githubFixture } from "./test/github-fixture";
 import { scriptedModel } from "./test/scripted-model";
-import { testSecrets } from "./test/secrets";
+import { testDeployment, testSecrets } from "./test/secrets";
 import { workspaceCompatibility } from "./src/workspace-compatibility";
-import { workspaceObjectClass, workspaceWorkerName } from "./src/workspace-names";
+import { workspaceObjectClass } from "./src/workspace-names";
 
-const tentaclesWorkerName = "tentacles";
+const { name: tentaclesWorkerName, workspaceWorkerName } = testDeployment;
 
 const workspaceBinding = { className: workspaceObjectClass, scriptName: workspaceWorkerName };
 
@@ -38,12 +38,16 @@ export default class BrowserStub extends WorkerEntrypoint {
 const browserStubName = "browser-stub";
 
 const tentaclesSecrets = {
+  TENTACLES_NAME: testDeployment.name,
+  TENTACLES_ZONE: testDeployment.zone,
+  TENTACLES_PREVIEWS: String(testDeployment.hasPreviews),
   TENTACLES_API_KEY: testSecrets.TENTACLES_API_KEY,
   TENTACLES_CLAUDE_TOKEN: testSecrets.TENTACLES_CLAUDE_TOKEN,
   TENTACLES_CDP_SECRET: testSecrets.TENTACLES_CDP_SECRET,
 };
 
 const workspaceSecrets = {
+  TENTACLES_API_HOST: testDeployment.apiHost,
   TENTACLES_CDP_SECRET: testSecrets.TENTACLES_CDP_SECRET,
   TENTACLES_GITHUB_TOKEN: testSecrets.TENTACLES_GITHUB_TOKEN,
   TENTACLES_GIT_AUTHOR_NAME: testSecrets.TENTACLES_GIT_AUTHOR_NAME,

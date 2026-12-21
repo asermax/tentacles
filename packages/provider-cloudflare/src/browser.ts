@@ -7,7 +7,7 @@ import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 
 import { sendableCode } from "./close-code";
-import { apiHost } from "./hosts";
+import type { Deployment } from "./deployment";
 
 // Browser Run's maximum: the session closes after 20 minutes without a CDP message.
 const keepAlive = 20 * 60_000;
@@ -65,12 +65,23 @@ const verifyToken = async (secret: Redacted.Redacted, token: string) => {
 const closeQuietly = (browser: BrowserRun, browserSessionId: string) =>
   browser.closeSession(browserSessionId).catch(() => {});
 
+/** The browser of a deploy without previews: opening it fails with a reason the agent can read. */
+export const disabledBrowserLayer = Layer.succeed(
+  Browser,
+  Browser.of({
+    open: () =>
+      Effect.fail(new BrowserUnavailable({ message: "This tentacles deploy has no previews" })),
+    close: () => Effect.void,
+  }),
+);
+
 /**
  * One session's browser: a Browser Run session acquired through the binding, its id kept in the
  * session object's storage so close finds it after an eviction. The caller closes the previous one
  * before opening another.
  */
 export const browserLayer = (
+  { apiHost }: Deployment,
   browser: BrowserRun,
   secret: Redacted.Redacted,
   storage: DurableObjectStorage,
@@ -96,7 +107,7 @@ export const browserLayer = (
 
             storage.kv.put(browserSessionKey, sessionId);
 
-            return { cdpUrl: cdpUrl(await signToken(secret, sessionId)) };
+            return { cdpUrl: cdpUrl(apiHost, await signToken(secret, sessionId)) };
           },
           catch: (cause) => new BrowserUnavailable({ message: String(cause) }),
         }),
@@ -107,7 +118,7 @@ export const browserLayer = (
 
 const cdpPathPattern = /^\/cdp\/([^/]+)$/;
 
-const cdpUrl = (token: string) => `ws://${apiHost}/cdp/${token}`;
+const cdpUrl = (apiHost: string, token: string) => `ws://${apiHost}/cdp/${token}`;
 
 /** The token a CDP request's path carries, when it is the path Browser.open's URL names. */
 export const cdpTokenOf = (pathname: string) => cdpPathPattern.exec(pathname)?.[1];

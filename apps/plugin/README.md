@@ -4,7 +4,7 @@ One source builds a pi package (`build/out/pi`) and a Claude Code plugin (`build
 
 ## Install
 
-The plugin needs a deployed tentacles Worker: its URL and the API key it was deployed with go in `TENTACLES_URL` and `TENTACLES_API_KEY` (see Variables).
+The plugin needs a deployed tentacles Worker: its URL and the API key it was deployed with go in `TENTACLES_URL` and `TENTACLES_API_KEY` (see Variables). [Cloudflare deploy](https://github.com/asermax/tentacles/blob/master/docs/technical-design/providers/cloudflare/deploy.md) explains how to deploy one.
 
 On pi, install the npm package:
 

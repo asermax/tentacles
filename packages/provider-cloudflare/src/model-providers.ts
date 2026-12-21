@@ -22,9 +22,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Struct from "effect/Struct";
 
-/** The AI Gateway the gateway provider goes through, declared by the stack. */
-export const gatewayId = "tentacles";
-
 /** Provider ids a session's settings name. */
 export const ProviderIds = {
   gateway: "cloudflare",
@@ -46,7 +43,7 @@ const shortId = (catalogId: string) => catalogId.slice(catalogId.lastIndexOf("/"
 
 // Workers AI models through the gateway, named by the last part of their catalog id (glm-5.3 for
 // workers-ai/@cf/zai-org/glm-5.3); the request still carries the catalog id the gateway expects.
-const gatewayProvider = (ai: AiBinding) => {
+const gatewayProvider = (ai: AiBinding, gatewayId: string) => {
   const base = openAICompletionsApi();
   const fetch = createAiBindingFetch(ai);
   const baseUrl = `https://workers-binding.ai/ai-gateway/gateways/${gatewayId}/compat`;
@@ -240,12 +237,13 @@ const claudeProvider = (claude: () => Fetcher, tentaclesSessionId: SessionId) =>
  */
 export const modelProvidersLayer = (
   ai: AiBinding,
+  gatewayId: string,
   claude: () => Fetcher,
   tentaclesSessionId: SessionId,
 ) => {
   const models = createModels();
 
-  models.setProvider(gatewayProvider(ai));
+  models.setProvider(gatewayProvider(ai, gatewayId));
   models.setProvider(claudeProvider(claude, tentaclesSessionId));
 
   return Layer.succeed(ModelProviders, ModelProviders.of({ models: () => Effect.succeed(models) }));

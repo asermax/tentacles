@@ -1,6 +1,6 @@
 ---
 title: "Cloudflare deploy"
-summary: "How the Cloudflare provider fills each contract: the Worker and its routes, the session and registry Durable Objects, the Workspace Worker with its workspace Durable Objects, the Codemode Worker, the shared Claude container, the outbound handlers and the deploy stack."
+summary: "How the Cloudflare provider fills each contract: the Worker and its routes, the session and registry Durable Objects, the Workspace Worker with its workspace Durable Objects, the Codemode Worker, the shared Claude container, the outbound handlers, the deploy stack and how to add a deploy."
 created: "2026-11-23"
 ---
 
@@ -68,7 +68,7 @@ flowchart LR
 
 ### 🚪 Worker
 
-The Worker is the only way in. It checks the API key on every plugin request and socket, then routes it: listings and preview lookups go to the registry, and everything about one session goes to that session's Durable Object by its id. Its preview route turns a preview URL's token into a session and a port and hands the request to the session's Durable Object through the object's `fetch` ([preview-and-browser](preview-and-browser.md)). The API answers at `tentacles.asermax.com`, and previews at `<token>-tentacles-preview.asermax.com`. The Worker keeps no state of its own; the preview tokens live in the registry. A cron trigger on the Worker fires the daily cleanup job. [worker-api](../../worker-api.md) lists its calls and the session socket.
+The Worker is the only way in. It checks the API key on every plugin request and socket, then routes it: listings and preview lookups go to the registry, and everything about one session goes to that session's Durable Object by its id. Its preview route turns a preview URL's token into a session and a port and hands the request to the session's Durable Object through the object's `fetch` ([preview-and-browser](preview-and-browser.md)). The API answers at `<name>.<zone>`, and previews at `<token>-<name>-preview.<zone>`, from the deploy's name and zone (see Adding and running a deploy). The Worker keeps no state of its own; the preview tokens live in the registry. A cron trigger on the Worker fires the daily cleanup job. [worker-api](../../worker-api.md) lists its calls and the session socket.
 
 ### 📒 Registry Durable Object
 
@@ -114,17 +114,51 @@ No container holds a credential. The Claude container's outbound handler adds th
 | `RegistryStore` | the registry Durable Object |
 | `Workspace` | a Computer workspace in the session's workspace Durable Object, in the Workspace Worker, with the isolate shell and container backends; the session object builds the tools and calls the object ([computer-workspace](computer-workspace.md)) |
 | `Browser` | Browser Run through the session object's binding; agent-browser reaches it through the CDP relay in the workspace's egress gateway ([preview-and-browser](preview-and-browser.md)) |
-| `PreviewRouter` | the token subdomain `https://<token>-tentacles-preview.asermax.com`, served by the Worker's preview route and the registry |
+| `PreviewRouter` | the token subdomain `https://<token>-<name>-preview.<zone>`, served by the Worker's preview route and the registry |
 | `ModelProviders` | the shared Claude container for Claude, where a call lost on the way fails with an error that pi-durable retries ([claude-container](claude-container.md)), and AI Gateway through `env.AI` for the rest |
 | `Scheduler` | a cron trigger on the Worker |
 | `CodeSandbox` | a Durable Object in the Codemode Worker |
 
 ## 📦 The deploy stack
 
-The provider is the `provider-cloudflare` package. It shares the relay's protocol with the relay through the `relay-protocol` package, which the Worker and the relay's image each bundle. It exports an Alchemy stack, which a deploy runs on the stage `prod`. The stack declares the Worker with its routes and cron trigger, the session and registry Durable Object classes, the Workspace Worker with the workspace Durable Object class, the workspace container's image and the Worker Loader binding, the Claude container, the Codemode Worker, the Browser Run and AI bindings, and the secrets and deploy variables. The tentacles Worker binds the workspace and codemode classes by their Workers' script names. The stack passes those names in through a `WorkerScripts` reference that holds the `workerName` outputs of the two Workers, so it deploys both Workers before the tentacles Worker. Alchemy evaluates the tentacles Worker's declaration inside the running Worker too, where no stack provides the reference; there the reference holds the plain script names, since the running Worker never reads those bindings. The stack builds the workspace image with the path of the interception certificate and the computerd release, which is the version of the Computer package. The code that runs in those resources builds the Layer of the contracts from the same declarations ([runtime-components](../../runtime-components.md)).
+The provider is the `provider-cloudflare` package. It shares the relay's protocol with the relay through the `relay-protocol` package, which the Worker and the relay's image each bundle. It exports an Alchemy stack, which a deploy runs on the stage and the Alchemy profile its variables name. The stack declares the Worker with its routes and cron trigger, the session and registry Durable Object classes, the Workspace Worker with the workspace Durable Object class, the workspace container's image and the Worker Loader binding, the Claude container, the Codemode Worker, the Browser Run and AI bindings, and the secrets and deploy variables. The tentacles Worker binds the workspace and codemode classes by their Workers' script names. The stack passes those names in through a `WorkerScripts` reference that holds the `workerName` outputs of the two Workers, so it deploys both Workers before the tentacles Worker. Alchemy evaluates the tentacles Worker's declaration inside the running Worker too, where no stack provides the reference; there the reference holds placeholder names, since the running Worker never reads those bindings. The stack builds the workspace image with the path of the interception certificate and the computerd release, which is the version of the Computer package. The code that runs in those resources builds the Layer of the contracts from the same declarations ([runtime-components](../../runtime-components.md)).
 
 > [!NOTE] Why the script names come from the Workers' outputs
 > The stack orders resources by the values one passes to another. A binding that names its Worker with a fixed string gives the stack nothing to order by, and Cloudflare checks that the class exists when the deploy uploads the binding, so a deploy that creates the tentacles Worker before the Worker that exports the class fails with `DurableObjectClassNotFound`. Passing each Worker's `workerName` output makes the stack create that Worker first.
+
+## 🚀 Adding and running a deploy
+
+One checkout can deploy tentacles to several Cloudflare accounts. Each deploy has a name and an env file that git ignores, `.env.<name>.local` at the repository root, and `pnpm run deploy <name>` deploys with the values in it. Without a name, or with one that has no file, the command lists the deploys on the machine and stops. `.env.schema` declares every variable, and a deploy that leaves a required one out stops before touching anything.
+
+| Variable | What it sets |
+|---|---|
+| `ALCHEMY_PROFILE` | the Alchemy profile, which holds the login to the Cloudflare account |
+| `ALCHEMY_STAGE` | the stage the deploy's state is kept under; the deploy's name unless set |
+| `TENTACLES_NAME` | the name of the Worker and the AI Gateway, and the prefix of the other Workers' names |
+| `TENTACLES_ZONE` | the zone of the hosts: a domain in the account, or the account's `<subdomain>.workers.dev` for a deploy with no domain |
+| `TENTACLES_PREVIEWS` | whether agents can open previews, which need a domain with a proxied wildcard DNS record, so they are always off on `workers.dev` ([preview-and-browser](preview-and-browser.md)) |
+| `TENTACLES_API_KEY`, `TENTACLES_CDP_SECRET` | two random secrets of at least 32 characters, such as the output of `openssl rand -hex 32` |
+| `TENTACLES_CLAUDE_TOKEN` | the Claude subscription token `claude setup-token` prints |
+| `TENTACLES_GITHUB_TOKEN` | a GitHub token that can push to the repositories the agents work in |
+| `TENTACLES_GIT_AUTHOR_NAME`, `TENTACLES_GIT_AUTHOR_EMAIL` | the identity of the agents' commits ([workspace](../../workspace.md)) |
+
+To add a deploy:
+
+1. In `apps/deploy`, create an Alchemy profile and log it in to the Cloudflare account. Wrangler's login does not carry over. Alchemy loads the stack to find its providers, and the stack needs `TENTACLES_PROVIDER`:
+
+   ```sh
+   pnpm exec alchemy profile create <profile>
+   TENTACLES_PROVIDER=cloudflare pnpm exec alchemy profile edit --profile <profile> --add Cloudflare
+   ```
+
+2. Write `.env.<name>.local` with the variables above.
+3. With Docker running, which builds the container images, run `pnpm run deploy <name>`. It prints the API's URL, which goes in the plugin's `TENTACLES_URL` with the same `TENTACLES_API_KEY` ([plugin](../../plugin.md)).
+
+> [!WARNING] The state of a deploy lives on one machine
+> Alchemy keeps each stage's state in `apps/deploy/.alchemy`, which git ignores. A deploy from another machine, or after the folder is lost, does not know the resources that exist. Two deploys that share a stage share its state, so one would change the other's resources.
+
+> [!NOTE] Why the deploy drops the shell's variables
+> varlock lets a variable set in the shell win over the env file. A Claude Code session with the plugin has `TENTACLES_API_KEY` set to the key of the deploy it talks to, so a deploy run from that session would publish another deploy's key. The command drops every variable `.env.schema` declares before it loads the file.
 
 ---
 

@@ -3,7 +3,6 @@ import * as Redacted from "effect/Redacted";
 
 import { cdpRelay, cdpTokenOf } from "./browser";
 import { githubFetch } from "./github-fetch";
-import { apiHost } from "./hosts";
 
 /** What the workspace object mints into the gateway's props, to mark a request as the container's. */
 export interface GatewayProps {
@@ -14,6 +13,7 @@ export interface GatewayProps {
 export interface GatewayEnvironment {
   readonly TENTACLES_GITHUB_TOKEN: string;
   readonly TENTACLES_CDP_SECRET: string;
+  readonly TENTACLES_API_HOST: string;
   readonly BROWSER: BrowserRun;
 }
 
@@ -35,7 +35,7 @@ export const gateway = {
 
     const url = new URL(request.url);
 
-    if (url.hostname === apiHost) {
+    if (url.hostname === gatewayEnvironment.TENTACLES_API_HOST) {
       const cdpToken = cdpTokenOf(url.pathname);
 
       if (cdpToken == null) {
