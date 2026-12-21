@@ -14,6 +14,7 @@
     "test": "turbo run test",
     "build": "turbo run build",
     "dev": "turbo run dev",
+    "update-models": "pnpm --filter @tentacles/model-catalog update-models && oxfmt packages/model-catalog/src",
     "deploy": "apps/deploy/deploy.sh",
     "prepare": "effect-tsgo patch && lefthook install"
   },

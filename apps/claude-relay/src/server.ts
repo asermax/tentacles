@@ -2,7 +2,6 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { text } from "node:stream/consumers";
 
 import { normalizeContext, type Message } from "@earendil-works/pi-ai";
-import { CLAUDE_CODE_MODELS } from "@earendil-works/pi-claude-code/src/model-catalog.ts";
 import { streamClaudeCode } from "@earendil-works/pi-claude-code/src/stream.ts";
 import { messageOf } from "@tentacles/common/message-of";
 import { callIdHeader, decodeCallId } from "@tentacles/relay-protocol/call-id";
@@ -18,11 +17,11 @@ import {
 import { egressCaTrust } from "./egress-ca";
 import { eventToRelay } from "./event-to-relay";
 import { errorRecord } from "./log";
-import { resolveModel } from "./resolve-model";
+import { claudeModels, resolveModel } from "./resolve-model";
 
 const health = (response: ServerResponse) => {
   response.writeHead(200, { "content-type": "application/json" });
-  response.end(JSON.stringify({ ok: true, models: CLAUDE_CODE_MODELS.map((model) => model.id) }));
+  response.end(JSON.stringify({ ok: true, models: claudeModels.map((model) => model.id) }));
 };
 
 const failResponse = (response: ServerResponse, cause: unknown) => {

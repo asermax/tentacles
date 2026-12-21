@@ -12,6 +12,7 @@
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-claude-code": "github:asermax/pi-claude-code#ff7e6e688226e0ab5d8aa51d82fa6a2fb74cf947",
     "@tentacles/common": "workspace:*",
+    "@tentacles/model-catalog": "workspace:*",
     "@tentacles/relay-protocol": "workspace:*",
     "effect": "4.2.1",
     "undici": "8.14.1",

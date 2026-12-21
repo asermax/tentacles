@@ -126,6 +126,15 @@ The provider is the `provider-cloudflare` package. It shares the relay's protoco
 > [!NOTE] Why the script names come from the Workers' outputs
 > The stack orders resources by the values one passes to another. A binding that names its Worker with a fixed string gives the stack nothing to order by, and Cloudflare checks that the class exists when the deploy uploads the binding, so a deploy that creates the tentacles Worker before the Worker that exports the class fails with `DurableObjectClassNotFound`. Passing each Worker's `workerName` output makes the stack create that Worker first.
 
+## 🧠 The models a session can name
+
+The `model-catalog` package holds the models of both providers as two generated files: the Claude models, by exact id, and the Workers AI models of AI Gateway. `pnpm run update-models` rewrites them from the catalog pi.dev serves, which is the one `pi update --models` reads, and the next deploy offers what they list. The Worker builds its providers from the files, and the relay resolves a Claude model from the same Claude file, so both sides know the same models ([claude-container](claude-container.md)).
+
+The relay asks the CLI for a model by its exact id. pi-claude-code's own catalog asks by alias, such as `sonnet`, which the CLI resolves to its newest model, so a session set to an older version would run on a newer one.
+
+> [!NOTE] Why the catalog is a checked-in copy
+> pi.dev lists a new model before a pi-ai release does. A copy in the repository keeps a deploy reproducible and shows each added or removed model in a diff; reading pi.dev at run time would let a model a session uses disappear with no change here.
+
 ## 🚀 Adding and running a deploy
 
 One checkout can deploy tentacles to several Cloudflare accounts. Each deploy has a name and an env file that git ignores, `.env.<name>.local` at the repository root, and `pnpm run deploy <name>` deploys with the values in it. Without a name, or with one that has no file, the command lists the deploys on the machine and stops. `.env.schema` declares every variable, and a deploy that leaves a required one out stops before touching anything.
