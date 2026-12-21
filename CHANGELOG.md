@@ -1,3 +1,21 @@
+# [1.7.0](https://github.com/asermax/tentacles/compare/v1.6.0...v1.7.0) (2026-12-21)
+
+
+### Bug Fixes
+
+* **provider-cloudflare:** ask the handle's result for the outcome when the exec events end without an exit code ([147f3d2](https://github.com/asermax/tentacles/commit/147f3d20ea223dfd3c4b35195d6b72a4f50eabfd))
+* **provider-cloudflare:** check the session object's bindings on a running instance ([018a33c](https://github.com/asermax/tentacles/commit/018a33ce8751b80820fbabe41daa378a7239c3e9))
+* **provider-cloudflare:** rebuild the workspace client after the workspace object resets ([0b75b6a](https://github.com/asermax/tentacles/commit/0b75b6a61878542ce65aa9fd948ffbf4068d6079))
+* **provider-cloudflare:** report a command that did not start as a JSON exec result with an error ([7872dc7](https://github.com/asermax/tentacles/commit/7872dc7b3d9960aab26f4312e0f7e2cf79e30b3c))
+* **provider-cloudflare:** report a lost connection as one exec result and test that a started command is not retried ([82ba960](https://github.com/asermax/tentacles/commit/82ba9605ff4f5e013539ee312d79574dde6c58db))
+* **provider-cloudflare:** stop running a file change again after a reset and tell the agent it may have been applied ([8039bba](https://github.com/asermax/tentacles/commit/8039bbae04557b0c5cd6d29c649ddfb80c52f63a))
+
+
+### Features
+
+* **deploy:** deploy by name with the values in .env.<name>.local ([62458cd](https://github.com/asermax/tentacles/commit/62458cdabbab34515c0019d98eba22116aa703dc))
+* **provider-cloudflare:** name each deploy's Workers and hosts from its deploy variables ([58e874c](https://github.com/asermax/tentacles/commit/58e874c0028b3ad3e500f2d2816e62a93a8346b6))
+
 # [1.6.0](https://github.com/asermax/tentacles/compare/v1.5.0...v1.6.0) (2026-11-28)
 
 
