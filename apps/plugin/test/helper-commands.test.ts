@@ -107,7 +107,7 @@ describe("helper commands against the Worker", () => {
         name: "migrate",
         prompt: "go",
         parent,
-        settings: { model: "glm-5.2", repository },
+        settings: { model: "glm-5.3", repository },
       },
       variablesFor(stub.url, settingsVariables),
     );
@@ -115,7 +115,7 @@ describe("helper commands against the Worker", () => {
     expect(stub.requests[0]?.payload).toMatchObject({
       settings: {
         provider: "workers-ai",
-        model: "glm-5.2",
+        model: "glm-5.3",
         effort: "high",
         image: "workspace:2",
         size: "standard-1",

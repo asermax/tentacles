@@ -1,5 +1,5 @@
 # Build context: apps/claude-relay after its build, which leaves the relay as one file in dist/.
-FROM node:24-bookworm-slim
+FROM node:26-bookworm-slim
 
 # Where the platform writes the CA it intercepts outbound HTTPS with, and the token the CLI sends;
 # the egress handler swaps the placeholder for the real token.
@@ -10,7 +10,7 @@ RUN test -n "$EGRESS_CA_PATH" && test -n "$CREDENTIAL_PLACEHOLDER" \
  && apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates git \
  && rm -rf /var/lib/apt/lists/* \
- && npm install -g @anthropic-ai/claude-code@2.1.311 \
+ && npm install -g @anthropic-ai/claude-code@2.1.354 \
  && npm cache clean --force \
  && claude --version \
  && mkdir -p /workspace

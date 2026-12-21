@@ -261,7 +261,7 @@ const make = (sessionId: SessionId) =>
           // status never shows the record without the run the prompt starts.
           yield* Effect.promise(() =>
             harness.commit(async (tx) => {
-              await conversation.submit(tx, draft);
+              await conversation.admit(tx, draft);
 
               const draftRecord = await tx.doc(RecordDoc, sessionId, found);
 

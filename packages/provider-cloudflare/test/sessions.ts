@@ -64,7 +64,7 @@ export const waitUntilRunEnds = async (sessionId: string, attempts: number) => {
 
 export const testSettings: Settings = {
   provider: "cloudflare",
-  model: "glm-5.2",
+  model: "glm-5.3",
   effort: "max",
   image: "default",
   size: "basic",

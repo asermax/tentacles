@@ -7,7 +7,7 @@ import { defineConfig } from "vite";
 export default defineConfig({
   build: {
     ssr: "src/main.ts",
-    target: "node24",
+    target: "node26",
     outDir: "dist",
     emptyOutDir: true,
     rollupOptions: {
