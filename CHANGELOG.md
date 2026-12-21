@@ -1,3 +1,9 @@
+# [1.8.0](https://github.com/asermax/tentacles/compare/v1.7.0...v1.8.0) (2026-12-21)
+
+### Features
+
+* take the models a session can name from pi.dev's catalog ([9a90c7a](https://github.com/asermax/tentacles/commit/9a90c7ac2db91a8d45589ce78a66836c9c4ccd6a))
+
 # [1.7.0](https://github.com/asermax/tentacles/compare/v1.6.0...v1.7.0) (2026-12-21)
 
 
