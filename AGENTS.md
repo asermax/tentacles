@@ -7,6 +7,7 @@ tentacles runs coding-agent sessions remotely, on pi-durable, over infrastructur
 - **Docs**: `docs/`. Read its `README.md` before adding, editing, renaming or moving anything under it.
 - **Folders**: `technical-design/`, the shape of the system and how each part works; `product-design/`, what tentacles is and what it is like to use.
 - **Checks**: `pnpm check` · `pnpm test`
+- **Deploy**: `pnpm run deploy <name>`, with the values in `.env.<name>.local`; `docs/technical-design/providers/cloudflare/deploy.md` explains how to add one
 
 ### When adding something
 

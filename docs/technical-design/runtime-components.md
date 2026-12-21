@@ -129,7 +129,7 @@ A member that can fail declares a tagged error with a message: `Workspace.create
 > [!NOTE] Why the roles pi already defines get contracts of their own
 > Storage, the wake-up timer, the agent's tools and the model providers already have interfaces in pi, and their contracts often hand pi's object through unchanged. Every role gets a contract anyway, so all roles are defined one way, and a reader and a new provider find every contract in the same form.
 
-A provider is one package that declares its own infrastructure. It exports a stack, which a deploy runs with Alchemy on the stage `prod`. The stack declares the provider's resources, and the code that runs in those resources builds the Layer of the contracts from the same declarations.
+A provider is one package that declares its own infrastructure. It exports a stack, which a deploy runs with Alchemy on a stage of its own. The stack declares the provider's resources, and the code that runs in those resources builds the Layer of the contracts from the same declarations.
 
 > [!NOTE] Why each implementation declares its own infrastructure
 > A provider plugs an implementation in once, and both the running code and the deploy use it. When the declaration of a resource and the code that uses it are the same code, a resource the code needs cannot be missing from the deploy.

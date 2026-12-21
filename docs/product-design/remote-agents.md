@@ -69,7 +69,7 @@ tentacles does not tell the parent. The remote agent leaves the parent's list th
 
 ## 🖼️ A preview for validation
 
-A remote agent can check the app it starts in a browser by opening a preview of it: a URL to its port on the preview domain, which carries a random token, together with a browser it drives with agent-browser. It opens the preview, checks what it built and closes it. An agent has one preview at a time; opening another replaces the open one. Other checks, such as calling an API, happen inside the agent's workspace with no preview. The preview closes when the agent's run stops, so it is the agent's way to check its own work, not something the parent or the person browses later. The remote agent has no browser for any other page.
+A remote agent can check the app it starts in a browser by opening a preview of it: a URL to its port on the preview domain, which carries a random token, together with a browser it drives with agent-browser. It opens the preview, checks what it built and closes it. An agent has one preview at a time; opening another replaces the open one. Other checks, such as calling an API, happen inside the agent's workspace with no preview. The preview closes when the agent's run stops, so it is the agent's way to check its own work, not something the parent or the person browses later. The remote agent has no browser for any other page. A deploy can have previews turned off; opening one then fails with an error that says so.
 
 ---
 
