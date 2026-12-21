@@ -8,8 +8,8 @@ FROM debian:trixie-slim
 ARG EGRESS_CA_PATH
 
 # Pinned release of mise (runtime manager) and the checksum of its linux-x64 tarball, from the release's SHASUMS256.txt.
-ARG MISE_VERSION=2026.11.8
-ARG MISE_SHA256=d2d5a46f507bba772686e2c8f2316b3a4439dac49a37a30db5c0e7bb077c5431
+ARG MISE_VERSION=2026.12.15
+ARG MISE_SHA256=9dc994017cf6af3c8f73cd9ab06539bc76282561259d6b34af4577e36a08eaec
 
 # fuse3 and libfuse2t64: computerd mounts the workspace's files at /workspace over FUSE.
 # libatomic1: prebuilt Node binaries (pnpm's shim, mise's node) fail to start without libatomic.so.1.

@@ -62,7 +62,10 @@ const verifyToken = async (secret: Redacted.Redacted, token: string) => {
   return isSigned ? Option.some(browserSessionId) : Option.none<string>();
 };
 
-const closeQuietly = (browser: BrowserRun, browserSessionId: string) =>
+/** What a session needs of the Browser Run binding. */
+type BrowserSessions = Pick<BrowserRun, "acquire" | "closeSession">;
+
+const closeQuietly = (browser: BrowserSessions, browserSessionId: string) =>
   browser.closeSession(browserSessionId).catch(() => {});
 
 /** The browser of a deploy without previews: opening it fails with a reason the agent can read. */
@@ -82,7 +85,7 @@ export const disabledBrowserLayer = Layer.succeed(
  */
 export const browserLayer = (
   { apiHost }: Deployment,
-  browser: BrowserRun,
+  browser: BrowserSessions,
   secret: Redacted.Redacted,
   storage: DurableObjectStorage,
 ) => {

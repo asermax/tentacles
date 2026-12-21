@@ -57,7 +57,7 @@ jobs:
         with:
           fetch-depth: 0
       - uses: pnpm/action-setup@v4
-      # Node 24.18 bundles npm 11.16, past the 11.5.1 that trusted publishing needs.
+      # Node 26.15 bundles npm 11.21, past the 11.5.1 that trusted publishing needs.
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
