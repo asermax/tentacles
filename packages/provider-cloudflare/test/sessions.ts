@@ -5,9 +5,9 @@ import type { Repository, Settings } from "@tentacles/worker-api/settings";
 import { env } from "cloudflare:workers";
 import * as Schema from "effect/Schema";
 
-import { testSecrets } from "./secrets";
+import { testDeployment, testSecrets } from "./secrets";
 
-const api = "https://tentacles.asermax.com/api";
+const api = `https://${testDeployment.apiHost}/api`;
 
 const headers = { authorization: `Bearer ${testSecrets.TENTACLES_API_KEY}` };
 

@@ -5,14 +5,14 @@ import * as Schema from "effect/Schema";
 
 import { signToken } from "../src/browser";
 import { Forwarded } from "./echo";
-import { testSecrets } from "./secrets";
+import { testDeployment, testSecrets } from "./secrets";
 
 const arbitraryCredential = "an-authorization-the-gateway-replaces";
 
 const decodeForwarded = Schema.decodeUnknownSync(Forwarded);
 
 const fetchCdp = (token: string) =>
-  env.GATEWAY.fetch(`http://tentacles.asermax.com/cdp/${token}`, {
+  env.GATEWAY.fetch(`http://${testDeployment.apiHost}/cdp/${token}`, {
     headers: { upgrade: "websocket" },
   });
 

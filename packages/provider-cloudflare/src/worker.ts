@@ -15,9 +15,9 @@ import * as Option from "effect/Option";
 import { apiKeyLayer } from "./api-key";
 import { ClaudeObject } from "./claude-object";
 import { codemodeSandboxClass } from "./codemode-sandbox";
+import { DeploymentConfig } from "./deployment";
 import { egress } from "./egress";
-import { apiHost, zone } from "./hosts";
-import { isPreviewHost, previewRoute, previewTokenOf } from "./preview-router";
+import { isPreviewHost, previewTokenOf } from "./preview-router";
 import { RegistryObject, RegistryObjectLive, registryStoreLayer } from "./registry-object";
 import { cloudflareScheduler } from "./scheduler";
 import { SessionObject, SessionObjectLive, sessionHostLayer } from "./session-object";
@@ -40,14 +40,17 @@ export default class TentaclesWorker extends Cloudflare.Worker<TentaclesWorker>(
   Effect.gen(function* () {
     const workerScripts = yield* WorkerScripts;
 
+    const { name, apiHost, zone, previewRoute, hasCustomDomain, hasPreviews } =
+      yield* DeploymentConfig;
+
     // The codemode and Workspace Workers host these classes, so scripts and workspaces run off the
     // session objects' threads.
     return {
-      name: "tentacles",
+      name,
       main: import.meta.url,
       observability: { enabled: true },
-      domain: apiHost,
-      routes: [{ pattern: previewRoute, zoneName: zone }],
+      domain: hasCustomDomain ? apiHost : null,
+      routes: hasPreviews ? [{ pattern: previewRoute, zoneName: zone }] : [],
       env: {
         [codemodeSandboxClass]: Cloudflare.DurableObject(codemodeSandboxClass, {
           scriptName: workerScripts.codemodeScript,
@@ -66,6 +69,7 @@ export default class TentaclesWorker extends Cloudflare.Worker<TentaclesWorker>(
     // isolate that wakes for the Claude object alone builds the Worker's init, which has to register
     // its class.
     const claudeObjects = yield* ClaudeObject;
+    const deployment = yield* DeploymentConfig;
     const apiKey = yield* Config.Redacted("TENTACLES_API_KEY");
 
     // The session objects read the browser and its signing secret; the Worker that hosts them
@@ -100,8 +104,8 @@ export default class TentaclesWorker extends Cloudflare.Worker<TentaclesWorker>(
 
         const url = new URL(request.url);
 
-        if (isPreviewHost(url.hostname)) {
-          return yield* Option.match(previewTokenOf(url.hostname), {
+        if (isPreviewHost(deployment, url.hostname)) {
+          return yield* Option.match(previewTokenOf(deployment, url.hostname), {
             onNone: () => Effect.succeed(notFound()),
             onSome: (token) =>
               previewHandler(token, request).pipe(Effect.map(respond), Effect.provide(contracts)),
