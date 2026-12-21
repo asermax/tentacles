@@ -6,11 +6,11 @@ import {
 } from "@earendil-works/pi-ai/api/cloudflare-ai-binding";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { createModels, createProvider } from "@earendil-works/pi-ai/models";
-import { ANTHROPIC_MODELS } from "@earendil-works/pi-ai/providers/anthropic.models";
-import { CLOUDFLARE_AI_GATEWAY_MODELS } from "@earendil-works/pi-ai/providers/cloudflare-ai-gateway.models";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import { messageOf } from "@tentacles/common/message-of";
 import { ModelProviders } from "@tentacles/contracts/model-providers";
+import { CLAUDE_MODELS } from "@tentacles/model-catalog/anthropic.models";
+import { WORKERS_AI_MODELS } from "@tentacles/model-catalog/cloudflare-ai-gateway.models";
 import { decodeEventLine } from "@tentacles/relay-protocol/decode-event-line";
 import { eventLineEnd } from "@tentacles/relay-protocol/event-line";
 import { failedEvent } from "@tentacles/relay-protocol/failed-event";
@@ -28,15 +28,6 @@ export const ProviderIds = {
   claude: "claude",
 } as const;
 
-const workersAiPrefix = "workers-ai/";
-
-const claudeModelIds = new Set([
-  "claude-fable-5-2",
-  "claude-opus-5-5",
-  "claude-sonnet-5-5",
-  "claude-haiku-5-5",
-]);
-
 const claudeApi = "claude-relay";
 
 const shortId = (catalogId: string) => catalogId.slice(catalogId.lastIndexOf("/") + 1);
@@ -48,9 +39,7 @@ const gatewayProvider = (ai: AiBinding, gatewayId: string) => {
   const fetch = createAiBindingFetch(ai);
   const baseUrl = `https://workers-binding.ai/ai-gateway/gateways/${gatewayId}/compat`;
 
-  const catalog = Object.values(CLOUDFLARE_AI_GATEWAY_MODELS).filter((model) =>
-    model.id.startsWith(workersAiPrefix),
-  );
+  const catalog = Object.values(WORKERS_AI_MODELS);
 
   const catalogIdsByShortId = new Map(catalog.map((model) => [shortId(model.id), model.id]));
 
@@ -219,14 +208,12 @@ const claudeProvider = (claude: () => Fetcher, tentaclesSessionId: SessionId) =>
         resolve: async () => ({ auth: { apiKey: "relay" }, source: "Claude relay" }),
       },
     },
-    models: Object.values(ANTHROPIC_MODELS)
-      .filter((model) => claudeModelIds.has(model.id))
-      .map(({ compat: _compat, ...model }) => ({
-        ...model,
-        api: claudeApi,
-        provider: ProviderIds.claude,
-        baseUrl: "relay://claude",
-      })),
+    models: Object.values(CLAUDE_MODELS).map(({ compat: _compat, ...model }) => ({
+      ...model,
+      api: claudeApi,
+      provider: ProviderIds.claude,
+      baseUrl: "relay://claude",
+    })),
     api: { stream, streamSimple: stream },
   });
 };

@@ -38,6 +38,7 @@ import { toEntries } from "./entries";
 import { QuestionsDoc } from "./questions";
 import { readArchives } from "./read-archives";
 import { RecordDoc, type SessionRecord } from "./record";
+import { requireModel } from "./require-model";
 import { trackStatus } from "./state";
 
 // While work runs, the timer also serves as a recovery heartbeat: a process
@@ -169,6 +170,8 @@ const make = (sessionId: SessionId) =>
     const sessionHandle: SessionHandle = {
       create: (request) =>
         Effect.gen(function* () {
+          yield* requireModel(models, request.settings);
+
           // The archives are read before anything is stored, so one that
           // cannot be read leaves no trace.
           const archives = yield* readArchives(request);

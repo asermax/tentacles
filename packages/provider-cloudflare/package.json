@@ -20,6 +20,7 @@
     "@tentacles/common": "workspace:*",
     "@tentacles/contracts": "workspace:*",
     "@tentacles/core": "workspace:*",
+    "@tentacles/model-catalog": "workspace:*",
     "@tentacles/relay-protocol": "workspace:*",
     "@tentacles/sql-registry": "workspace:*",
     "@tentacles/worker-api": "workspace:*",

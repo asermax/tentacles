@@ -14,6 +14,6 @@ export interface DiscoveredClaudeModel {
   supportsAutoMode?: boolean;
 }
 
-export declare const CLAUDE_CODE_MODELS: Array<ClaudeCodeModel>;
-
 export declare const modelFromDiscovery: (info: DiscoveredClaudeModel) => ClaudeCodeModel;
+
+export declare const nativeModel: (model: string) => string;

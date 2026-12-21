@@ -2,7 +2,7 @@ import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { CLAUDE_CODE_MODELS } from "@earendil-works/pi-claude-code/src/model-catalog.ts";
+import { CLAUDE_MODELS } from "@tentacles/model-catalog/anthropic.models";
 import { callIdHeader, newCallId, type CallId } from "@tentacles/relay-protocol/call-id";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -108,7 +108,7 @@ describe("POST /stream", () => {
     expect(streamedEvents(await response.text()).at(-1)?.type).toBe("done");
   });
 
-  it("answers 400 for a model neither pi-claude-code's catalog nor the CLI's lists", async () => {
+  it("answers 400 for a model neither the shared catalog nor the CLI's lists", async () => {
     const response = await post("claude-unknown-9");
 
     expect(response.status).toBe(400);
@@ -273,13 +273,13 @@ describe("POST /stream", () => {
 });
 
 describe("GET /", () => {
-  it("answers ok with pi-claude-code's catalog", async () => {
+  it("answers ok with the shared catalog", async () => {
     const response = await fetch(relay.url);
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       ok: true,
-      models: CLAUDE_CODE_MODELS.map((model) => model.id),
+      models: Object.keys(CLAUDE_MODELS),
     });
   });
 });

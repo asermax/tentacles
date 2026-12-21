@@ -86,6 +86,9 @@ importers:
       '@tentacles/common':
         specifier: workspace:*
         version: link:../../packages/common
+      '@tentacles/model-catalog':
+        specifier: workspace:*
+        version: link:../../packages/model-catalog
       '@tentacles/relay-protocol':
         specifier: workspace:*
         version: link:../../packages/relay-protocol
@@ -234,6 +237,22 @@ importers:
         specifier: 5.1.2
         version: 5.1.2(@types/node@26.6.12)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1))
 
+  packages/model-catalog:
+    dependencies:
+      '@earendil-works/pi-ai':
+        specifier: 1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.7.6)(google-auth-library@10.9.1)(undici@8.14.1)(ws@8.23.4)(zod@4.6.7)
+      undici:
+        specifier: 8.14.1
+        version: 8.14.1
+      ws:
+        specifier: 8.23.4
+        version: 8.23.4
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.12
+        version: 26.6.12
+
   packages/provider-cloudflare:
     dependencies:
       '@alchemy.run/cloudflare':
@@ -263,6 +282,9 @@ importers:
       '@tentacles/core':
         specifier: workspace:*
         version: link:../core
+      '@tentacles/model-catalog':
+        specifier: workspace:*
+        version: link:../model-catalog
       '@tentacles/relay-protocol':
         specifier: workspace:*
         version: link:../relay-protocol
@@ -6586,11 +6608,11 @@ snapshots:
 
   '@types/ws@8.18.2':
     dependencies:
-      '@types/node': 24.19.5
+      '@types/node': 26.6.12
 
   '@types/ws@8.5.10':
     dependencies:
-      '@types/node': 24.19.5
+      '@types/node': 26.6.12
 
   '@typescript/typescript-aix-ppc64@7.1.2':
     optional: true
@@ -7922,7 +7944,7 @@ snapshots:
       '@protobufjs/path': 1.1.2
       '@protobufjs/pool': 1.1.0
       '@protobufjs/utf8': 1.1.2
-      '@types/node': 24.19.5
+      '@types/node': 26.6.12
       long: 5.3.2
 
   proxy-agent-negotiate@1.1.0: {}

@@ -212,6 +212,42 @@ describe("create through the Worker with a repository", () => {
     expect(await env.WorkspaceObject.getByName(listedSession?.sessionId ?? "").files()).toEqual([]);
   });
 
+  it("answers 400 InvalidWorkspace listing the provider's models for an unknown one, with no registry entry", async () => {
+    const parentId = crypto.randomUUID();
+
+    const response = await create(
+      parentId,
+      {},
+      {
+        ...testSettings,
+        provider: "claude",
+        model: "claude-unknown-9",
+      },
+    );
+
+    expect(response.status).toBe(400);
+
+    const { message } = decodeInvalidWorkspace(await response.json());
+
+    expect(message).toContain("claude-unknown-9");
+    expect(message).toContain("claude-sonnet-5-6");
+    expect(await list(parentId)).toEqual([]);
+  });
+
+  it("answers 400 InvalidWorkspace listing the providers for an unknown one", async () => {
+    const response = await create(
+      crypto.randomUUID(),
+      {},
+      {
+        ...testSettings,
+        provider: "anthropic",
+      },
+    );
+
+    expect(response.status).toBe(400);
+    expect(decodeInvalidWorkspace(await response.json()).message).toContain("cloudflare, claude");
+  });
+
   it("answers 400 InvalidWorkspace naming the image and size the deploy does not offer", async () => {
     const response = await create(crypto.randomUUID(), {}, { ...testSettings, size: "huge" });
 
